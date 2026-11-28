@@ -58,6 +58,28 @@ def show_for(worktree: Path, folder: str, done: set[str]) -> dict | None:
     return {"folder": folder, "included": [n for n in names if n in done], "left_out": hidden, "runs": files}
 
 
+COUNTS = ("runner", "report", "tests", "passed", "failed", "errors", "skipped")
+
+
+def redacted(check: dict, folder: str) -> dict:
+    """A failed held-out check as an agent may see it: how many tests failed and whose, but not their names or
+    output, which hold the expected values. `its gate` prints this in CI, whose log the agent that pushed the branch
+    can read (and an agent fixing a pull request until CI is green does read it)."""
+    results = check.get("results")
+    items = failing_items(check, folder)
+    whose = f" of {', '.join(items)}" if items else ""
+    if isinstance(results, dict) and results.get("report"):
+        what = f"{results.get('failed', 0) + results.get('errors', 0)} of {results.get('tests', 0)} held-out test(s)"
+    else:
+        what = "the held-out tests"
+    out = {**check, "held_out_hidden": True,
+           "output": f"[its] {what}{whose} failed. Their names and output are hidden, because they hold the expected "
+                     "values: re-read the item's requirements. The lead sees them with its gate --show-held-out."}
+    if isinstance(results, dict):
+        out["results"] = {k: results[k] for k in COUNTS if k in results}
+    return out
+
+
 def ignored_folders(pkg_root: Path, acceptance: str, items: list[BacklogItem]) -> list[str]:
     """For a checkout that has the acceptance folder on disk: the package-relative held-out folders of items that
     aren't done, for pytest's `--ignore`."""

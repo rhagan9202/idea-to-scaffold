@@ -136,16 +136,23 @@ the file's own line endings.
 - `gate`: `{ref, head, base, branch, id, found_by, passed, reason, message,
   findings, warnings, checks, held_out, red_on_parent, policy_source}`, plus
   `held_out_failed` when held-out tests failed. `found_by` is how the item was
-  found: `--id`, `claim_branch`, `adopted`, `branch_name`, `backlog` or
-  `commit_tags`; with none, `id` is `null` and `reason` is `no_item`. `reason`
-  is otherwise `null` (passed), `check_failed`, or a gate refusal's code.
+  found: `--id`, `claim_branch`, `adopted`, `branch_name`, `pr_title`,
+  `backlog` or `commit_tags`; with none, `id` is `null` and `reason` is
+  `no_item`. `reason` is otherwise `null` (passed), `check_failed`,
+  `item_done` or `item_dropped` (the item is closed on the base), `no_touches`
+  (it has no Touches to hold the branch to), or a gate refusal's code. A failed
+  held-out check has `held_out_hidden: true`, its `output` is a count and its
+  `results` only the counts, unless `--show-held-out`.
 - `validate`: `{valid, ready, errors, warnings}`, plus `trace` with
   `--trace`: `{checked, criteria, requirements: [{id, title, file, criteria:
   [{ac, text, tests: [{file, line}], by_requirement}]}], uncovered: [{id, ac,
   text}], by_requirement}`.
 - `drift`: `{drifted: [{id, title, satisfies, verified, verified_commit, files,
   commits, uncommitted}], requirements: [{id, items, files}], clean, unknown:
-  [{id, reason, message}], no_touches, shallow}`. `verify`: the `done --check` object
+  [{id, reason, message}], unverified, no_touches, shallow}`; `unverified` lists the
+  done items that were never verified, also in `unknown`: `never_verified` (no
+  Verified field: marked done by hand) or `not_verified` (done with
+  `--no-verify`). `verify`: the `done --check` object
   plus `verified` and `previous_verified`. `verify --drifted` and `verify --all`
   (every done item) return `{verified, failed}`: `verified` lists the objects for items that
   passed, `failed` is `[{id, code, message, ...}]`, and every item is tried.
@@ -286,11 +293,13 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `overlap` | 6 | `start`: the item may change the same files as one already running | `overlaps`, `touches_listed`, `overlapping_touches` |
 | `placeholder` | 1 | the item has a placeholder ID; `its promote` gives it a permanent one |  |
 | `push_failed` | 11 | `land --push`: the branches landed locally, but the push failed | `landed`, `skipped` |
+| `repo_config_changed` | 7 | `land`: the repository's git config names programs or remotes that changed since `its` recorded it; a person looks, then `land --accept-base` records them | `keys` |
 | `result_mismatch` | 1 | `done --result`: the result is for another item | `result_id`, `result_file` |
 | `scaffold_failed` | 1 | `scaffold`: the package can't be loaded or scaffolded (not ready, or the target is in the way) |  |
 | `status_changed` | 1 | `done`: the item's status changed while its checks ran (a `block`, say), and that change is kept | `status`, `was` |
 | `test_changes` | 12 | `done`, `gate`: the done gate refused the branch's test changes (tests, test config, or how the item is verified); the lead waives them with `its waive <ID> --test-changes` | `findings`, `warnings` |
 | `usage` | 2 | the command line is wrong |  |
+| `use_done` | 1 | `set-status`: an item becomes done only through `its done` or `its land`, which run the gate |  |
 | `use_waive` | 1 | an `--allow-*` flag, which is gone: the lead waives with `its waive` | `flag` |
 | `which_item` | 1 | `done`, `review`: name the item; none could be inferred. `gate`: the branch could be for several (`candidates`) | `in_progress`, `candidates` |
 | `worktree_exists` | 1 | `start --claim`: the worktree's folder exists already | `worktree` |
@@ -374,6 +383,9 @@ or Codex in each; it never launches an agent itself.
   kept there would be state an agent could rewrite (its own fork point, the
   next run's launch settings); a sandbox that limits writes to the working
   folders, such as Claude Code's, keeps the agent out of the state folder.
+  Every change to a state file reads, changes and writes it under the
+  repository's lock, and each write goes through a temp file of its own and a
+  rename, so two `its` commands at once never lose each other's update.
   State an older `its` kept in `<git common dir>/its/` is copied over once.
   The lock stays in the git folder, where an agent's own `its done` can take
   it; the worst an agent can do with it is hold it.
@@ -545,7 +557,9 @@ or Codex in each; it never launches an agent itself.
     returns what ran as `red_on_parent: {ran, passed_on_parent, command,
     files, exit_code}`, or `{ran: false, reason}`. It is skipped when
     re-verifying a done item, and for an item with `Kind: test-only`, whose
-    new tests are meant to pass on the code as it is.
+    new tests are meant to pass on the code as it is. `its land` runs it on
+    every branch it lands, whatever the branch's own Status says, so a branch
+    that marks its item done by hand is still held to it.
   - **Held-out acceptance tests.** Tests under `gate.acceptance_path`
     (default `tests/acceptance/`) are left out of every worktree `its start
     --worktree` creates, by a sparse checkout (`start` returns `held_out`),
@@ -563,8 +577,16 @@ or Codex in each; it never launches an agent itself.
     the remaining items aren't tried, since none could land on that base.
     Elsewhere (`its done` in a checkout that has the folder, as on the plain
     flow), a pytest check is given `--ignore` for the folders of items that
-    aren't done. The folder is out of the agent's view, not secret: it is still
-    in the repository's history.
+    aren't done, and the Node stack's `npm test` (`node --test`) globs every
+    test but that folder. The folder is out of the agent's view, not secret: it
+    is still in the repository's history. `its gate` prints a failed held-out
+    check as counts only (`held_out_hidden`): how many of whose held-out tests
+    failed, not their names or output, which hold the expected values, since
+    the agent that pushed a pull request can read its CI log. The lead sees
+    them with `its gate --show-held-out`. `its brief` mentions held-out tests
+    only for an item that has a folder of its own, and then asks the agent
+    not to look for them, run them or change them: in a vendor's clone they
+    are on disk.
   - **Warn mode.** The checks that can misfire on honest work
     (`assertions_weakened`, `test_disabled`, `test_config_changed`,
     `tests_pass_on_parent`, `no_test_report`, `tests_skipped`) start in warn
@@ -632,7 +654,11 @@ or Codex in each; it never launches an agent itself.
   `done --no-verify` still marks the item done, but writes `skipped
   (--no-verify)` as Verified, which `its drift` reports as `unknown`
   (`not_verified`) rather than as verified work. `land --no-verify` is the
-  lead's own choice.
+  lead's own choice. `its set-status` can't set `done` (`use_done`): an item
+  becomes done only through `its done` or `its land`. One marked done by hand
+  in the backlog has no Verified field, which `its drift` reports as
+  `unknown` (`never_verified`). `drift --check` fails on both (exit 8), and
+  `verify --drifted` checks them.
 - **Review and hooks.** `its review <ID>` prints an evidence bundle for a second
   agent: the item, the text of each requirement it satisfies, the gate's
   findings and the diff, with instructions to review the change once (reading
@@ -767,16 +793,33 @@ or Codex in each; it never launches an agent itself.
     settings, never waits for a credential prompt, and times out (300 s, or
     600 s for fetch and push). So a hook an agent planted in the shared git
     folder never runs in the lead's `its land`, and the project's own hooks
-    don't run on `its`'s commits either. Other programs the repository's
-    config can name (`filter.*`, `diff.external`) would still run if an agent
-    could write that config; Claude Code's sandbox denies it.
+    don't run on `its`'s commits either.
+  - **The repository's config is checked before git runs on it.** A
+    worktree shares the lead's git config, which can name other programs git
+    runs on its own: a filter's smudge or clean command, a merge driver, a
+    diff textconv, a credential helper, `core.sshCommand`, an `include.path`,
+    and `info/attributes` in the git folder says which files they run on.
+    `its land` records the local and worktree config keys that name a program
+    or where a push goes (remote URLs, `url.*.insteadOf`, signing settings),
+    and `info/attributes`, as digests in `trust.json`. It refuses
+    (`repo_config_changed`, exit 7, with `keys`) while any of them differs
+    from the record, before it checks anything out. With nothing recorded
+    yet, only the keys that run a program and `info/attributes` are refused.
+    After a person has looked (`git config --list --show-scope`), `its land
+    --accept-base` records them, and `its status` warns
+    (`repo_config_changed`) until then. `its gate` in CI doesn't check it: a
+    fresh clone holds no config an agent wrote.
   - **The integration branch is checked, not assumed.** A worktree shares the
     lead's refs, so an agent can move the integration branch (`git
     update-ref`), and that branch holds the gate's rules. A commit on it is
-    trusted when it is on the remote's copy (`<remote>/<branch>`), or behind a
-    tip `its` recorded itself: the result of a land, a waiver, or a planning
-    commit (`promote`, `renumber`, `block --commit`, ...) made on trusted
-    work. The record is `trust.json` in the state folder. With nothing
+    trusted when it is behind a tip `its` recorded itself (the result of a
+    land, a waiver, or a planning commit such as `promote`, `renumber` or
+    `block --commit` made on trusted work), or else behind the commit the
+    remote has for the branch. `its` asks the remote itself (`git
+    ls-remote`, 30 s), never the local copy of it
+    (`refs/remotes/<remote>/<branch>`), which a worktree can move as easily;
+    a remote that can't be reached vouches for nothing, and the refusal says
+    so. The record is `trust.json` in the state folder. With nothing
     recorded yet, the first land trusts the branch as it is. `its land`
     refuses (`base_untrusted`, exit 7, with `commits`) while the branch has
     any other commit, and skips a branch (`base_untrusted`) if the
@@ -884,10 +927,20 @@ or Codex in each; it never launches an agent itself.
     changed. The item is `--id`, else the first of: a claim branch, a branch
     adopted here, a T-n.m in the branch name (`GITHUB_HEAD_REF` for `HEAD` in CI), the
     item whose status the branch changes, or `[T-n.m]` in its commit
-    messages; several is `which_item` (with `candidates`). A branch that
-    names no item passes with `reason: no_item`, unless `--require-item`. A
-    failure exits 7. The Python stack's CI has a `gate` job that runs it on
-    pull requests (`actions/checkout` with `fetch-depth: 0`).
+    messages; several is `which_item` (with `candidates`). In CI, `[T-n.m]`
+    in the pull request's title (read from `GITHUB_EVENT_PATH`) counts too,
+    after the branch name. A branch that names no item passes with `reason:
+    no_item`, unless `--require-item`, which refuses it. A branch for an item
+    that is done or dropped on the base is refused (`item_done`,
+    `item_dropped`), and so is one for an item with no Touches (`no_touches`),
+    since nothing would hold it to any files. A failed check exits 5 and a
+    refusal 12. A failed held-out check shows only counts, unless
+    `--show-held-out`. Both stacks' CI has a `gate` job that runs `its gate
+    HEAD . --require-item` on pull requests, so a pull request that names no
+    item fails it and a person reads the whole change instead; the workflow's
+    token is read-only (`permissions: contents: read`), no checkout keeps it
+    (`persist-credentials: false`), and each action is pinned to a commit.
+    The gate job checks out with `fetch-depth: 0`.
   - **One targeted retry.** A failed `done` (not `--check`), `gate` or
     `land` of the item is an attempt: one per agent run (its `session_id`)
     or per commit, so running `its done` again on the same work, or landing
@@ -961,7 +1014,9 @@ that guarantee still covers.
   item whose files the merge changed has its Verify run again and its mark
   refreshed, so a land leaves `drift --check` clean. `verify --drifted` checks
   every drifted item before marking any, so one run settles them all. In a shallow clone, an item whose `Verified`
-  has no hash is reported as unknown (`shallow`), never as clean. `--check` exits 8 on drift.
+  has no hash is reported as unknown (`shallow`), never as clean. `--check` exits 8 on drift,
+  and on a done item that was never verified (`unverified`: marked done by hand, or with
+  `--no-verify`).
 - **Traceability.** Acceptance criteria are numbered by position in a
   requirement's **Acceptance criteria** list (`AC1`, `AC2`, ...); a bullet
   that starts with a label (`AC3:`) keeps that number, and an unlabelled

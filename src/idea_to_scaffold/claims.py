@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -242,10 +242,7 @@ def _load_store(store: Path) -> dict[str, dict]:
 
 
 def _save_store(store: Path, data: dict[str, dict]) -> None:
-    store.mkdir(parents=True, exist_ok=True)
-    tmp = store / "claims.json.tmp"
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-    os.replace(tmp, store / "claims.json")
+    locking.write_json(store / "claims.json", data)
 
 
 @dataclass
@@ -514,17 +511,14 @@ def _load_forks(store: Path) -> dict[str, str]:
 
 
 def _save_forks(store: Path, data: dict[str, str]) -> None:
-    store.mkdir(parents=True, exist_ok=True)
-    tmp = store / "forks.json.tmp"
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-    os.replace(tmp, store / "forks.json")
+    locking.write_json(store / "forks.json", data)
 
 
 def record_fork(cwd: Path, ident: str, commit: str) -> None:
-    store = _store_dir(cwd)
-    data = _load_forks(store)
-    data[ident] = commit
-    _save_forks(store, data)
+    with claims_lock(cwd) as store:
+        data = _load_forks(store)
+        data[ident] = commit
+        _save_forks(store, data)
 
 
 def fork_of(cwd: Path, ident: str) -> str | None:
@@ -537,15 +531,12 @@ def fork_of(cwd: Path, ident: str) -> str | None:
 def clear_fork(cwd: Path, ident: str) -> None:
     """Forget an item's fork point. Best effort: an agent's sandbox may not let it write the state folder."""
     try:
-        store = _store_dir(cwd)
-    except GitError:
-        return
-    data = _load_forks(store)
-    if data.pop(ident, None) is not None:
-        try:
-            _save_forks(store, data)
-        except OSError:
-            pass
+        with claims_lock(cwd) as store:
+            data = _load_forks(store)
+            if data.pop(ident, None) is not None:
+                _save_forks(store, data)
+    except (GitError, OSError):
+        pass
 
 
 # --- Touches overlap ------------------------------------------------------------------------------------------
@@ -586,13 +577,12 @@ def touches_overlap(a: list[str], b: list[str]) -> bool:
 
 def record_setup(cwd: Path, ident: str, files: dict[str, str]) -> None:
     """Remember the lockfiles `its`'s setup wrote for an item: repository path to content digest."""
-    store = _store_dir(cwd)
-    data = _load_json(store / "setup.json")
-    if files:
-        data[ident] = files
-    else:
-        data.pop(ident, None)
-    _save_json(store, "setup.json", data)
+    def change(data: dict) -> None:
+        if files:
+            data[ident] = files
+        else:
+            data.pop(ident, None)
+    update_json(cwd, "setup.json", change)
 
 
 def content_digest(text: str | None) -> str:
@@ -655,22 +645,21 @@ def record_review(cwd: Path, ident: str, *, prompt: dict | None = None, verdict:
                   target: str | None = None) -> None:
     """Record the review prompt `its review` made for an item, or the verdict on it. `target` names the branch the
     prompt showed when it isn't the claim's own (an adopted candidate); verdicts are kept by the digest they judged."""
-    store = _store_dir(cwd)
-    data = _load_json(store / "reviews.json")
-    entry = data.get(ident) if isinstance(data.get(ident), dict) else {}
-    if prompt is not None:
-        entry["prompt"] = prompt
-        if target:
-            prompts = entry.get("prompts") if isinstance(entry.get("prompts"), dict) else {}
-            entry["prompts"] = {**prompts, target: prompt}
-    if verdict is not None:
-        entry["verdict"] = verdict
-        kept = entry.get("verdicts") if isinstance(entry.get("verdicts"), dict) else {}
-        kept = {k: v for k, v in kept.items() if isinstance(v, dict) and k != verdict["digest"]}
-        newest = sorted(kept.items(), key=lambda kv: str(kv[1].get("at") or ""))[-(KEPT_VERDICTS - 1):]
-        entry["verdicts"] = {**dict(newest), verdict["digest"]: verdict}
-    data[ident] = entry
-    _save_json(store, "reviews.json", data)
+    def change(data: dict) -> None:
+        entry = data.get(ident) if isinstance(data.get(ident), dict) else {}
+        if prompt is not None:
+            entry["prompt"] = prompt
+            if target:
+                prompts = entry.get("prompts") if isinstance(entry.get("prompts"), dict) else {}
+                entry["prompts"] = {**prompts, target: prompt}
+        if verdict is not None:
+            entry["verdict"] = verdict
+            kept = entry.get("verdicts") if isinstance(entry.get("verdicts"), dict) else {}
+            kept = {k: v for k, v in kept.items() if isinstance(v, dict) and k != verdict["digest"]}
+            newest = sorted(kept.items(), key=lambda kv: str(kv[1].get("at") or ""))[-(KEPT_VERDICTS - 1):]
+            entry["verdicts"] = {**dict(newest), verdict["digest"]: verdict}
+        data[ident] = entry
+    update_json(cwd, "reviews.json", change)
 
 
 def reviews_of(cwd: Path, ident: str) -> dict:
@@ -679,20 +668,25 @@ def reviews_of(cwd: Path, ident: str) -> dict:
 
 
 def _save_json(store: Path, name: str, data: dict) -> None:
-    store.mkdir(parents=True, exist_ok=True)
-    tmp = store / f"{name}.tmp"
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-    os.replace(tmp, store / name)
+    locking.write_json(store / name, data)
+
+
+def update_json(cwd: Path, name: str, change: Callable[[dict], None]) -> None:
+    """Read the state file `name`, let `change` change it, and write it back, all under the repository's lock: the
+    one way a state record is changed, so two `its` commands at once can't lose each other's update."""
+    with claims_lock(cwd) as store:
+        data = _load_json(store / name)
+        change(data)
+        _save_json(store, name, data)
 
 
 # --- briefs ------------------------------------------------------------------------------------------------------
 
 def record_brief(cwd: Path, ident: str, data: dict) -> None:
     """Remember what `its brief --github` made for an item: the issue it created or updated."""
-    store = _store_dir(cwd)
-    briefs = _load_json(store / "briefs.json")
-    briefs[ident] = {**(briefs.get(ident) if isinstance(briefs.get(ident), dict) else {}), **data}
-    _save_json(store, "briefs.json", briefs)
+    def change(briefs: dict) -> None:
+        briefs[ident] = {**(briefs.get(ident) if isinstance(briefs.get(ident), dict) else {}), **data}
+    update_json(cwd, "briefs.json", change)
 
 
 def brief_of(cwd: Path, ident: str) -> dict:

@@ -22,7 +22,7 @@ import subprocess
 from datetime import datetime, timezone
 
 from . import claims as cl
-from . import gate, gitx, ledger
+from . import gate, gitx, heldout, ledger
 from .backlog import find_item
 from .checks import checks_for
 from .contract import SCHEMA, WorkError
@@ -185,8 +185,7 @@ def brief(pkg: Package, ident: str, *, retry: bool = False, github: bool = False
     policy = gate.Policy.of((gate.manifest_at(pkg, ref) if ref else pkg.manifest) or {}, ref or "working tree")
     again = _retry(pkg, ident, policy) if retry else None
     checks = [{"name": c.name, "command": c.command} for c in checks_for(pkg, item, item.verify_command, policy.commands)]
-    held = bool(ref) and bool(gitx.out(pkg.root, "ls-tree", "-d", "--name-only", ref, "--",
-                                       (_prefix(pkg) + policy.acceptance).rstrip("/"), check=False).strip())
+    held = bool(ref) and ident in heldout.item_folders(pkg.root, _prefix(pkg) + policy.acceptance, ref)
     review_needed = needs_review(gate.Inspection(base=ref, head=None, policy=policy, planned=item))
     rules = _rules(item, policy, checks, held, review_needed)
     if again:
@@ -250,8 +249,9 @@ def _rules(item, policy: gate.Policy, checks: list[dict], held: bool, review: bo
     if checks:
         rules.append("These commands must pass: " + "; ".join(f"{c['name']} `{c['command']}`" for c in checks) + ".")
     if held:
-        rules.append("Held-out acceptance tests that you can't see run when the branch lands; they check the "
-                     "requirements.")
+        rules.append("Held-out acceptance tests check this item's requirements when the branch lands. Work from "
+                     "the requirements above, not from those tests: don't look for them, run them or change them "
+                     "(the gate refuses a branch that changes them).")
     if review:
         rules.append("A reviewer checks the change against the requirements before it lands.")
     return rules
@@ -299,8 +299,9 @@ def _retry_text(ident: str, item, again: dict, rules: list[str]) -> str:
     if again["failing_tests"]:
         failed += ["- failing tests:", *[f"  - {t}" for t in again["failing_tests"]]]
     if again["held_out_failed"]:
-        failed.append(f"- {again['held_out_failed']} held-out acceptance test(s) failed. You can't see them: they "
-                      "check the item's requirements, so re-read those (`its brief` lists them) rather than guessing.")
+        failed.append(f"- {again['held_out_failed']} held-out acceptance test(s) failed. Their names and output "
+                      "aren't shown: they check the item's requirements, so re-read those (`its brief` lists them) "
+                      "rather than guessing.")
     failed += [f"- {m}" for m in again["messages"]]
     lines += failed or [f"- {again['outcome']}"]
     lines += ["", "## The rules, as before"]

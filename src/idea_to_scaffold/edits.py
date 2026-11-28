@@ -125,11 +125,18 @@ def _result(pkg: Package, ident: str, previous: str, status: str, **extra) -> di
 
 
 def set_item_status(pkg: Package, ident: str, status: str, *, reason: str | None = None) -> dict:
-    """Set any status by hand: the escape hatch behind promote, block and drop."""
+    """Set a status by hand: the escape hatch behind promote, block and drop. Not `done`: an item becomes done
+    through `its done` or `its land`, which run the gate, because `land` takes a claim branch's `done` as the gate's
+    word (and `drift` takes a done item as checked). `its done --no-verify` is the way to skip the checks, and it
+    says so in the item's Verified field."""
     status = status.strip().lower()
     if status not in BACKLOG_STATUSES:
         raise WorkError("bad_status", f"status {status!r} must be one of {', '.join(BACKLOG_STATUSES)}",
                         details={"id": ident, "status": status})
+    if status == "done":
+        raise WorkError("use_done", f"set-status can't mark {ident} done: its done {ident} does, after the gate and "
+                        f"the checks pass (its done {ident} --no-verify skips the checks and records that it did)",
+                        details={"id": ident})
     item, path, _ = _locate(pkg, ident)
     if is_placeholder(ident) and status not in ("proposed", "dropped"):
         raise WorkError("placeholder", f"{ident} has a placeholder ID; `its promote {ident}` gives it a permanent ID "

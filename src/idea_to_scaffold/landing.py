@@ -240,12 +240,24 @@ def land(
 
 
 def check_base(pkg: Package, base: str, remote: str | None, *, accept: bool = False, write: bool = True) -> str:
-    """Refuse (`base_untrusted`) while the integration branch holds commits `its` doesn't trust, unless `accept`.
+    """Refuse (`repo_config_changed`) while the repository's git config names programs or remotes `its` hasn't
+    recorded, and (`base_untrusted`) while the integration branch holds commits `its` doesn't trust, unless `accept`.
     Returns how it is trusted: "trusted", "first_use" (nothing was recorded yet) or "accepted". Without `write`
     (a dry run) nothing is recorded."""
     root = pkg.root
+    changed = trust.config_changes(root)
+    if changed and not accept:
+        raise WorkError(
+            "repo_config_changed",
+            f"the repository's git config names programs or remotes that its hasn't seen ({', '.join(changed[:5])}"
+            f"{', ...' if len(changed) > 5 else ''}). An agent's worktree can write this config, and git runs those "
+            "programs on its own when land checks a merge out or pushes; look at them (git config --list "
+            "--show-scope), then run its land --accept-base if they are yours", EXIT_NOT_LANDED, {"keys": changed})
+    if write:
+        trust.record_config(root)
+    asked: dict = {}
     try:
-        left = trust.untrusted(root, base, "HEAD", remote)
+        left = trust.untrusted(root, base, "HEAD", remote, asked)
     except gitx.GitError as exc:
         raise WorkError("git_error", f"couldn't read {base}'s history: {exc}") from exc
     if left is None or (left and accept):
@@ -254,13 +266,14 @@ def check_base(pkg: Package, base: str, remote: str | None, *, accept: bool = Fa
         return "first_use" if left is None else "accepted"
     if not left:
         return "trusted"
-    where = f"on {remote}/{base} " if remote else ""
+    where = f"on {remote}'s {base} " if remote else ""
+    unreached = f"; {remote} couldn't be reached to ask" if remote and "remote" in asked and not asked["remote"] else ""
     raise WorkError(
         "base_untrusted",
         f"{base} has {len(left)} commit(s) that its didn't make and that aren't {where or 'pushed '}"
-        f"({left[0]}{', ...' if len(left) > 1 else ''}). An agent's worktree shares {base}'s ref and can move it, "
-        f"and {base} holds the gate's rules; look at them (git log {base}), then run its land --accept-base if they "
-        "are yours", EXIT_NOT_LANDED, {"integration_branch": base, "commits": left})
+        f"({left[0]}{', ...' if len(left) > 1 else ''}{unreached}). An agent's worktree can move {base}, and its "
+        f"local copy of the remote's, and {base} holds the gate's rules; look at them (git log {base}), then run its "
+        "land --accept-base if they are yours", EXIT_NOT_LANDED, {"integration_branch": base, "commits": left})
 
 
 def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run: bool,
@@ -270,8 +283,10 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     integration branch to it. The user's checkout is never merged into, reset or cleaned, so nothing in it (untracked
     notes included) can be lost, and a status written there while the checks run survives.
 
-    `candidate` is an adopted claim's vendor branch (`ref`): nobody ran `its done` on it, so land also runs red on
-    parent, counts the item's own held-out tests in, and sets the item done in the merge commit."""
+    Red on parent runs for every branch: a claim branch's `Status: done` says `its done` ran, but the branch's
+    own commits wrote it, so it vouches for nothing. `candidate` is an adopted claim's vendor branch (`ref`): nobody
+    ran `its done` on it at all, so land also counts the item's own held-out tests in and sets the item done in the
+    merge commit."""
     root = pkg.root
     result = {"id": claim.id, "branch": candidate["name"] if candidate else claim.branch, "landed": False}
     if candidate:
@@ -362,13 +377,12 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
             if refused:
                 return {**result, "reason": "test_changes", "findings": refused, "checks": checks,
                         "message": f"{refused[0]['message']}; {claim.id} was not landed"}
-            if candidate:  # what its done would have run on the branch: do its new tests fail without the change?
-                red = red_on_parent(pkg, claim.id, inspection, inspection.verify_command)
-                result["red_on_parent"] = red
-                refused = [f for f in inspection.blocking() if f["kind"] == "tests_pass_on_parent"]
-                if refused:
-                    return {**result, "reason": "test_changes", "findings": refused, "checks": checks,
-                            "message": f"{refused[0]['message']}; {claim.id} was not landed"}
+            # what its done runs on the branch, whatever the branch's Status says: do its new tests fail without it?
+            result["red_on_parent"] = red_on_parent(pkg, claim.id, inspection, inspection.verify_command)
+            refused = [f for f in inspection.blocking() if f["kind"] == "tests_pass_on_parent"]
+            if refused:
+                return {**result, "reason": "test_changes", "findings": refused, "checks": checks,
+                        "message": f"{refused[0]['message']}; {claim.id} was not landed"}
             others = _reverify(pkg, claim.id, tree, here, before, settings, on_check)
             if "reason" in others:
                 return {**result, **others, "checks": checks + others.pop("checks", [])}

@@ -15,6 +15,7 @@ request's CI the base is the branch it targets (`GITHUB_BASE_REF`), read from th
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -73,8 +74,24 @@ def branch_of(pkg: Package, ref: str) -> str | None:
     return ref
 
 
-def find_items(pkg: Package, base: str, head: str, branch: str | None) -> tuple[list[str], str | None]:
-    """Which item a branch is for, and how that was found. Only items in the base's backlog count."""
+def pr_title() -> str | None:
+    """The pull request's title in GitHub Actions (from the event file `GITHUB_EVENT_PATH`), or None."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if not path:
+        return None
+    try:
+        event = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    pull = event.get("pull_request") if isinstance(event, dict) else None
+    title = pull.get("title") if isinstance(pull, dict) else None
+    return title if isinstance(title, str) else None
+
+
+def find_items(pkg: Package, base: str, head: str, branch: str | None,
+               title: str | None = None) -> tuple[list[str], str | None]:
+    """Which item a branch is for, and how that was found. Only items in the base's backlog count. `title` is the
+    pull request's title, whose `[T-n.m]` names the item when the branch name doesn't (`copilot/fix-12`)."""
     root = pkg.root
     text = cl.read_at(root, base, pkg.path_of(BACKLOG))
     planned = {i.id: i for i in parse_backlog(text)} if text else {}
@@ -89,6 +106,9 @@ def find_items(pkg: Package, base: str, head: str, branch: str | None) -> tuple[
         named = sorted(set(ID_IN_NAME.findall(branch)) & set(planned))
         if named:
             return named, "branch_name"
+    titled = sorted(set(TAG_RE.findall(title or "")) & set(planned))
+    if titled:
+        return titled, "pr_title"
     fork = gitx.out(root, "merge-base", base, head, check=False).strip()
     after = cl.read_at(root, head, pkg.path_of(BACKLOG))
     if fork and after:
@@ -105,22 +125,27 @@ def find_items(pkg: Package, base: str, head: str, branch: str | None) -> tuple[
 
 
 def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident: str | None = None,
-             require_item: bool = False, verify: bool = True,
+             require_item: bool = False, verify: bool = True, show_held_out: bool = False,
              on_check: Callable[[str, Check], None] | None = None) -> dict:
-    """Run the done gate and the item's checks on `ref` against `base`, with the base's rules, changing nothing."""
+    """Run the done gate and the item's checks on `ref` against `base`, with the base's rules, changing nothing.
+    A failed held-out check is cut down to counts unless `show_held_out`."""
     if not cl.in_git(pkg.root):
         raise WorkError("not_git", "its gate needs a git repository")
     base_ref = base_of(pkg, base)
     head = resolve_ref(pkg, ref)
     branch = branch_of(pkg, ref)
-    ids, found_by = ([ident], "--id") if ident else find_items(pkg, base_ref, head, branch)
+    ids, found_by = ([ident], "--id") if ident else find_items(pkg, base_ref, head, branch,
+                                                                pr_title() if ref == "HEAD" else None)
     out = {"schema": SCHEMA, "ok": True, "ref": ref, "head": head, "base": base_ref, "branch": branch,
            "id": None, "found_by": found_by, "passed": True, "reason": None, "findings": [], "warnings": [],
            "checks": [], "held_out": None, "red_on_parent": None}
     if not ids:
         out.update(passed=not require_item, reason="no_item",
-                   message=f"{branch or ref} names no backlog item, so there is nothing to gate; name it with --id, "
-                           "a T-n.m in the branch name, or [T-n.m] in a commit message")
+                   message=f"{branch or ref} names no backlog item, so " + (
+                       "it wasn't gated. " if require_item else "there is nothing to gate; ") +
+                   "Name the item with a T-n.m in the branch name, [T-n.m] in the pull request's title or a commit "
+                   "message, or --id" + (". A person can still merge it after reading the whole change" if require_item
+                                          else ""))
         return out
     if len(ids) > 1:
         raise WorkError("which_item", f"{branch or ref} could be for {', '.join(ids)}; name the one to gate with --id",
@@ -134,7 +159,11 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
     if inspection.planned is None:
         raise WorkError("not_found", f"{ident} isn't in {base_ref}'s backlog", details={"id": ident})
     out["policy_source"] = inspection.policy.source
-    out = {**out, **_run(pkg, ident, inspection, head, verify=verify and pkg.repo_layout, on_check=on_check)}
+    closed = _closed(inspection, base_ref)
+    if closed:
+        out.update(closed)
+    else:
+        out = {**out, **_run(pkg, ident, inspection, head, verify=verify and pkg.repo_layout, on_check=on_check)}
     failed = not out["passed"] and out["reason"] in ledger.FAILURES
     why = out["findings"] or [{"message": out["message"]}]
     try:
@@ -145,7 +174,27 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
                       **(ledger.failure_fields(out["checks"], why) if failed else {}))
     except (OSError, gitx.GitError):
         pass
+    if not show_held_out:
+        folder = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip() + inspection.policy.acceptance
+        out["checks"] = [heldout.redacted(c, folder) if c["name"] == "acceptance" and not c["passed"] else c
+                         for c in out["checks"]]
     return out
+
+
+def _closed(inspection: gate.Inspection, base: str) -> dict | None:
+    """The refusal for an item no branch can be for: done or dropped on the base, or with no Touches to hold the
+    branch to. None when the item can be gated."""
+    item = inspection.planned
+    if item.status in ("done", "dropped"):
+        return _verdict(inspection, f"item_{item.status}",
+                        f"{item.id} is {item.status} on {base}, so a branch can't be for it: its work has "
+                        + ("landed" if item.status == "done" else "been dropped")
+                        + ". New work needs a new item (its propose), or name the item it is for with --id")
+    if not item.touches:
+        return _verdict(inspection, "no_touches",
+                        f"{item.id} has no Touches on {base}, so the gate can't tell which files the branch may "
+                        f"change. The lead gives it a Touches line on {base}, then the gate can run")
+    return None
 
 
 def _run(pkg: Package, ident: str, inspection: gate.Inspection, head: str, *, verify: bool,
