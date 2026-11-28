@@ -166,7 +166,11 @@ ERRORS: dict[str, Code] = {
                            "change is kept", fields=("status", "was")),
     "test_changes": Code(_REFUSAL + "test changes (tests, test config, or how the item is verified); the lead waives "
                          "them with `its waive <ID> --test-changes`", (EXIT_REFUSED,), ("findings", "warnings")),
+    "repo_config_changed": Code("`land`: the repository's git config names programs or remotes that changed since "
+                                "`its` recorded it; a person looks, then `land --accept-base` records them",
+                                (EXIT_NOT_LANDED,), ("keys",)),
     "usage": Code("the command line is wrong", (EXIT_USAGE,)),
+    "use_done": Code("`set-status`: an item becomes done only through `its done` or `its land`, which run the gate"),
     "use_waive": Code("an `--allow-*` flag, which is gone: the lead waives with `its waive`", fields=("flag",)),
     "which_item": Code("`done`, `review`: name the item; none could be inferred. `gate`: the branch could be for "
                        "several (`candidates`)", fields=("in_progress", "candidates")),

@@ -21,12 +21,16 @@ two processes to hold it at once. In a git repository it stays in ``$(git rev-pa
 where an agent's own `its done` (which takes it to change the backlog) can still reach it; the worst an agent can do
 with it is hold it. Outside git it lives in the system temp folder, keyed by the package's path.
 
-The lock is re-entrant within a thread: a function that holds it can call another that takes it again.
+The lock is re-entrant within a thread: a function that holds it can call another that takes it again. Every
+read-change-write of a state file holds it (`claims.update_json`, `trust`), and `write_json` writes through a temp
+file of its own, so two `its` commands at once can't lose each other's update.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import secrets
 import shutil
 import sys
 import tempfile
@@ -45,6 +49,7 @@ if TYPE_CHECKING:
 
 LOCK_WAIT_SECONDS = 60.0
 LOCK_NAME = "claims.lock"
+REPLACE_TRIES = 20  # renames onto a state file, 50 ms apart (Windows refuses one while a reader has the file open)
 
 _held = threading.local()
 
@@ -204,3 +209,23 @@ def holding_lock(pkg: Package) -> Iterator[None]:
             yield
     except LockTimeout as exc:
         raise WorkError("locked", str(exc)) from None
+
+
+def write_json(path: Path, data: object) -> None:
+    """Write `data` to `path` as JSON, atomically: through a temp file next to it that is this call's own (the pid
+    and a random suffix), then a rename. On Windows a rename onto a file another process is reading fails for a
+    moment, so it is retried for up to a second."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        temp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(temp, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(0.05)
+    finally:
+        temp.unlink(missing_ok=True)

@@ -104,6 +104,12 @@ def status_payload(pkg: Package, base: str | None = None) -> dict:
                 "kind": "main_moved", "commits": left,
                 "message": f"{name} has {len(left)} commit(s) that its didn't make and that aren't pushed; its land "
                            "refuses until you look at them and run its land --accept-base"})
+        changed = trust.config_changes(pkg.root) if trust.tips(pkg.root, name) else []
+        if changed:
+            out["warnings"].append({
+                "kind": "repo_config_changed", "keys": changed,
+                "message": f"the repository's git config changed where it names programs or remotes ({', '.join(changed)}); "
+                           "its land refuses until you look at it and run its land --accept-base"})
         try:
             d = drift(pkg)
             out["drift"] = {"drifted": [x["id"] for x in d["drifted"]], "unknown": [x["id"] for x in d["unknown"]]}

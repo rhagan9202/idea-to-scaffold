@@ -601,6 +601,9 @@ def land_error(err: WorkError, args: Namespace) -> bool:
     if err.code == "base_untrusted":
         for line in err.details["commits"]:
             print(f"  {line}", file=sys.stderr)
+    if err.code == "repo_config_changed":
+        for key in err.details["keys"]:
+            print(f"  {key}", file=sys.stderr)
     return False
 
 
@@ -651,11 +654,14 @@ def drift(out: Outcome, args: Namespace) -> None:
     for req in p["requirements"]:
         print(f"{req['id']} may no longer hold: re-verify {', '.join(req['items'])} (its verify <ID>)")
     for entry in p["unknown"]:
-        print(f"{entry['id']}: can't tell ({entry['message']})")
+        state = "not verified" if entry["id"] in p["unverified"] else "can't tell"
+        print(f"{entry['id']}: {state} ({entry['message']})")
     if p["no_touches"]:
         print(f"not tracked (no Touches): {', '.join(p['no_touches'])}")
     if not p["drifted"]:
-        print(f"no drift: {len(p['clean'])} done item(s) unchanged since they were verified")
+        print(f"no drift: {len(p['clean'])} done item(s) unchanged since they were verified"
+              + (f"; {len(p['unverified'])} never verified (its verify --drifted checks them)" if p["unverified"]
+                 else ""))
 
 
 def verify(out: Outcome, args: Namespace) -> None:

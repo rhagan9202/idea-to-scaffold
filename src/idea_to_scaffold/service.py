@@ -387,10 +387,11 @@ def brief(where: str | Path, ident: str, *, retry: bool = False, github: bool = 
 
 @_service
 def gate(where: str | Path, ref: str | None = None, *, base: str | None = None, ident: str | None = None,
-         require_item: bool = False, verify: bool = True, on_check: Callable[[str, Any], None] | None = None) -> Outcome:
+         require_item: bool = False, verify: bool = True, show_held_out: bool = False,
+         on_check: Callable[[str, Any], None] | None = None) -> Outcome:
     """The done gate on a branch, for CI. Exit 0 if it passes, 5 if a check fails, 12 if the gate refuses it."""
     payload = gate_ref(package(where), ref or "HEAD", base=base, ident=ident, require_item=require_item, verify=verify,
-                       on_check=on_check)
+                       show_held_out=show_held_out, on_check=on_check)
     return Outcome(payload, gate_exit(payload))
 
 
@@ -446,9 +447,10 @@ def review_reply(where: str | Path, ident: str | None, reply: str, *, read_stdin
 
 @_service
 def drift(where: str | Path, *, check: bool = False) -> Outcome:
-    """Done items whose files changed after they were verified. With `check`, exit 8 if any did."""
+    """Done items whose files changed after they were verified. With `check`, exit 8 if any did, or if a done item
+    was never verified."""
     payload = drift_payload(package(where))
-    return Outcome(payload, EXIT_DRIFT if check and payload["drifted"] else EXIT_OK)
+    return Outcome(payload, EXIT_DRIFT if check and (payload["drifted"] or payload["unverified"]) else EXIT_OK)
 
 
 @_service
@@ -459,8 +461,9 @@ def verify(where: str | Path, ident: str | None = None, *, drifted: bool = False
     carrying on past failures (exit 5 if any failed)."""
     pkg = package(where)
     if drifted or every:
-        if drifted:
-            ids = [d["id"] for d in drift_payload(pkg)["drifted"]]
+        if drifted:  # what drift --check fails on: changed since verified, or never verified
+            report = drift_payload(pkg)
+            ids = [d["id"] for d in report["drifted"]] + report["unverified"]
         else:
             ids = [i.id for i in load_backlog(pkg) if i.status == "done" and i.touches]
         verified, failed = verify_many(pkg, ids, on_check=on_check, on_item=on_item)

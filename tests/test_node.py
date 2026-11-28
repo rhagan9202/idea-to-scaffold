@@ -58,7 +58,8 @@ def node_claim(node_repo: Path, capsys) -> Path:
 
 
 def test_the_node_stack_scaffolds_a_project_that_node_tests(node_repo: Path):
-    assert json.loads((node_repo / "package.json").read_text())["scripts"]["test"] == "node --test"
+    test = json.loads((node_repo / "package.json").read_text())["scripts"]["test"]
+    assert test == 'node --test "tests/*.test.js" "tests/!(acceptance)/**/*.test.js"'  # not the held-out tests
     assert "actions/setup-node" in (node_repo / ".github/workflows/ci.yml").read_text()
     assert (node_repo / "tests/smoke.test.js").is_file() and not (node_repo / "pyproject.toml").exists()
 

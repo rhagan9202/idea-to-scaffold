@@ -10,6 +10,11 @@ Since phase 5, `Verified` also records a hash of the files in the item's Touches
 (`tree <hash>`). When that hash still matches the files on disk the item is clean, with no history needed. When it
 doesn't, the history walk above says which files and commits changed. An item verified before the hash existed
 needs the history, so in a shallow clone it is reported as unknown, never as clean.
+
+A done item that no check passed on is `unverified`, and `--check` fails on it as it does on drift: one set done
+with `its done --no-verify` (`Verified: skipped`, reason `not_verified`), or one with no `Verified` at all, which a
+hand edit of the backlog (or an `its` older than phase 5) set done (`never_verified`). Only `its done` and
+`its land` set an item done, and both write `Verified`.
 """
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ from .touches import covered
 from .verified import touched_files, touches_hash
 
 COMMIT_LIMIT = 10
+UNVERIFIED = ("not_verified", "never_verified")  # done, with no check passed on it: `--check` fails
 TREE_RE = re.compile(r"\btree ([0-9a-f]{6,40})\b")
 
 
@@ -88,6 +94,11 @@ def drift(pkg: Package) -> dict:
         if not item.touches:
             no_touches.append(item.id)
             continue
+        if not item.get("Verified"):
+            unknown.append({"id": item.id, "reason": "never_verified",
+                            "message": "it is done, but nothing records a check passing on it (its done and its land "
+                                       f"write Verified; a hand edit doesn't); run its verify {item.id} to check it"})
+            continue
         recorded = TREE_RE.search(item.get("Verified") or "")
         if recorded and touches_hash(pkg, item.touches) == recorded.group(1)[:12]:
             clean.append(item.id)
@@ -144,4 +155,5 @@ def drift(pkg: Package) -> dict:
         "schema": SCHEMA, "ok": True, "drifted": drifted,
         "requirements": sorted(requirements.values(), key=lambda r: r["id"]),
         "clean": clean, "unknown": unknown, "no_touches": no_touches, "shallow": shallow,
+        "unverified": [u["id"] for u in unknown if u["reason"] in UNVERIFIED],
     }

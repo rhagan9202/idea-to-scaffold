@@ -192,6 +192,8 @@ def build_parser() -> argparse.ArgumentParser:
                                 "[T-n.m] in its commits)")
     s.add_argument("--require-item", action="store_true", help="fail when the branch names no backlog item")
     s.add_argument("--no-verify", action="store_true", help="only the checks of the change; run no commands")
+    s.add_argument("--show-held-out", action="store_true",
+                   help="print failed held-out tests in full (for the lead: CI logs show only their count)")
     s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_gate)
 
@@ -262,7 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_drop)
 
-    s = add("set-status", "set any item's status by hand")
+    s = add("set-status", "set an item's status by hand (not done: its done runs the gate first)")
     s.add_argument("id")
     s.add_argument("status", choices=BACKLOG_STATUSES)
     s.add_argument("dir", nargs="?", default=".", help=dir_help)
@@ -353,7 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id", nargs="?", help="the item (or pass --drifted or --all)")
     s.add_argument("dir", nargs="?", default=".", help=dir_help)
     which = s.add_mutually_exclusive_group()
-    which.add_argument("--drifted", action="store_true", help="every item its drift reports")
+    which.add_argument("--drifted", action="store_true", help="every item its drift --check fails on: drifted or never verified")
     which.add_argument("--all", action="store_true", help="every done item that lists Touches")
     s.add_argument("--commit", action="store_true", help="commit the planning folder afterwards")
     s.add_argument("--json", action="store_true", help=json_help)

@@ -56,7 +56,7 @@ def test_a_brief_carries_the_item_the_requirements_and_the_rules(repo: Path, cap
     assert code == 0 and text.startswith("# T-2.1: "), text
     assert "`src/streak/store.py`" in text and "### FR-001" in text  # the requirement's own text, not just its ID
     assert "[T-2.1]" in text and text.rstrip().splitlines()[-2].startswith("- If its is installed, end with `its done T-2.1 --check`")
-    assert "Held-out acceptance tests that you can't see" in text and out["held_out"]
+    assert "Held-out acceptance tests check this item's requirements" in text and out["held_out"]
     assert [c["name"] for c in out["checks"]] == ["test", "lint"] and all(c["command"] in text for c in out["checks"])
     assert "tests/acceptance" not in text  # where the held-out tests live isn't said
     assert run_json(capsys, "brief", "T-1.1", str(repo))[1]["error"]["code"] == "bad_status"  # done already

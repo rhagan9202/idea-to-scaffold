@@ -9,7 +9,7 @@ from pathlib import Path
 from string import Template
 
 from . import blocks, gitx
-from .gate import DEFAULT_MODES
+from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
 from .linker import link_package
 from .package import GENERATED_MARKER, Package, parse_front_matter, templates_dir
 from .validate import Report, validate
@@ -109,7 +109,19 @@ def _variables(pkg: Package, warnings: list[str] | None = None) -> dict[str, str
         "cmd_lint": cmds.get("lint", "true"),
         "cmd_run": cmds.get("run", ""),
         "its_source": its_source(pkg, warnings),
+        "node_tests": node_test_files(pkg.get("gate.acceptance_path") or DEFAULT_ACCEPTANCE),
     }
+
+
+def node_test_files(acceptance: str) -> str:
+    """The test files the node stack's `npm test` runs, as quoted globs for package.json: every `*.test.js` under
+    tests/ except the held-out folder. `node --test` alone would run the held-out tests too, so a held-out test
+    written before its item lands would fail on the integration branch and in CI, and show the agent what it checks.
+    `its land` runs the held-out tests itself, with `commands.acceptance`."""
+    parent, _, name = str(acceptance).strip().strip("/").rpartition("/")
+    if parent == "tests" and name and not any(c in name for c in '*?[]{}()!"\\'):
+        return f'\\"tests/*.test.js\\" \\"tests/!({name})/**/*.test.js\\"'
+    return '\\"tests/**/*.test.js\\"'
 
 
 def _write(root: Path, rel: str, content: str, written: list[str]) -> None:
