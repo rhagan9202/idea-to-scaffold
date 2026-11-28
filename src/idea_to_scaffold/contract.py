@@ -47,7 +47,8 @@ EXIT_CODES: dict[int, str] = {
     EXIT_OVERLAP: "`start`: the item may change the same files as one already running",
     EXIT_NOT_LANDED: "`land`: a branch could not land (it conflicted, failed the done gate or its checks, isn't done, "
                      "has no commits, or the base moved), or the integration branch has commits nothing vouches for "
-                     "(`base_untrusted`); branches only waiting on dependencies don't count",
+                     "(`base_untrusted`); branches only waiting on dependencies don't count. `gate`: the branch "
+                     "conflicts with its base, so there is no merge to check",
     EXIT_DRIFT: "`drift --check`, `link --check`: something is out of date (a done item's files changed after it "
                 "was verified; generated links, the index or the commands blocks need `its link`)",
     EXIT_COMPLETE: "`next`, `start --next`: every item is done",

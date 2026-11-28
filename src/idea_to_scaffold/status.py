@@ -6,8 +6,13 @@ release, proposals waiting for `its renumber`, and drifted items. It also warns 
 branch holds commits `its` doesn't trust (see `trust.py`), which `its land` would refuse. It changes nothing.
 
 Claims are grouped by what they need from the lead, most urgent first (`attention`): `needs_you` (blocked, a
-review requested changes or is required, conflicts), `ready_to_land`, `running`, `stale` (no commit for
-`gate.stale_days`) and `done` (release them). An adopted claim lists its candidates, each with its own review.
+review requested changes or is required, conflicts, the last land of this very tip failed), `ready_to_land`,
+`running`, `stale` (no commit for `gate.stale_days`) and `done` (release them). An adopted claim lists its
+candidates, each with its own review.
+
+Each claim carries its last land from the run ledger (`last_land`). A branch whose tip `its land` already refused
+(a check failed, or the gate refused it) reads `land_failed`, not `ready_to_land`, until a new commit arrives:
+trying again would fail the same way (B11).
 """
 from __future__ import annotations
 
@@ -15,7 +20,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from . import claims as cl
-from . import gate, gitx, trust
+from . import gate, gitx, ledger, trust
 from .backlog import load_proposals
 from .contract import SCHEMA, WorkError
 from .drift import drift
@@ -26,7 +31,7 @@ from .view import integration_branch, next_payload, remote_of, shown, view
 
 REVIEWED = ("ready_to_land", "waiting", "conflicts")  # done on the branch, so a review can count for it
 ATTENTION = ("needs_you", "ready_to_land", "running", "stale", "done")  # the inbox's groups, most urgent first
-NEEDS_YOU = ("blocked", "changes_requested", "not_reviewed", "conflicts")
+NEEDS_YOU = ("blocked", "changes_requested", "not_reviewed", "conflicts", "land_failed")
 
 
 def _attention(claim: dict, stale_days: int, now: datetime) -> str:
@@ -57,6 +62,31 @@ def _parse_time(value: str | None) -> datetime | None:
     return when
 
 
+def _last_land(pkg: Package, claim: dict) -> None:
+    """Add the claim's last land (`last_land`), and set `land_failed` when land already refused every branch tip it
+    would try now: the claim branch's, or each adopted candidate's with commits."""
+    lands = [e for e in ledger.of(pkg, claim["id"]) if e.get("event") == "land"]
+    claim["last_land"] = None
+    if not lands:
+        return
+    def branch(e: dict) -> str:
+        return e.get("branch") or claim["branch"]  # records from before land named the claim branch did not
+    tips = ([(x.get("name"), (x.get("last_commit") or {}).get("sha")) for x in claim["candidates"] if x.get("ahead")]
+            if claim.get("candidates") else [(claim["branch"], (claim.get("last_commit") or {}).get("sha"))])
+    latest = {branch(e): e for e in lands}  # the last record for each branch
+    refused = [latest[name] for name, sha in tips
+               if sha and name in latest and latest[name].get("head") == sha and ledger.is_failure(latest[name])]
+    last = lands[-1]
+    claim["last_land"] = {
+        "at": last.get("ts"), "outcome": last.get("outcome"), "branch": branch(last),
+        "head": (last.get("head") or "")[:10] or None,
+        "current": any(last.get("head") == sha for _, sha in tips if sha),  # of the tip land would try now
+        "failing_checks": last.get("failing_checks") or last.get("checks"), "messages": last.get("messages"),
+        "errors": last.get("errors")}
+    if tips and len(refused) == len(tips) and claim["state"] in ("ready_to_land", "not_reviewed"):
+        claim["state"] = "land_failed"
+
+
 def status_payload(pkg: Package, base: str | None = None) -> dict:
     v = view(pkg, base)
     counts = Counter(i.status or "missing" for i in v.items)
@@ -81,6 +111,7 @@ def status_payload(pkg: Package, base: str | None = None) -> dict:
                 c["state"] = "changes_requested"
             elif c["state"] == "ready_to_land" and c["review"] and c["review"]["required"] and not c["review"]["current"]:
                 c["state"] = "not_reviewed"
+            _last_land(pkg, c)
         stale_days = gate.Policy.of(gate.manifest_at(pkg, v.base) or {}, v.base).stale_days if v.base else 3
         now = datetime.now(timezone.utc)
         for c in claims:

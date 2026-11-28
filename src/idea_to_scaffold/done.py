@@ -9,28 +9,23 @@ from collections.abc import Callable
 from datetime import date
 
 from . import claims as cl
-from . import gate, gitx, heldout, ledger
+from . import gate, gitx, heldout, ledger, pipeline
 from .backlog import (
     BacklogError,
+    BacklogItem,
     find_item,
     load_backlog,
     ready_items,
     set_field,
     set_status,
 )
-from .checks import (
-    RESULT_KINDS,
-    Check,
-    checks_for,
-    result_findings,
-    run_check,
-)
+from .checks import Check
 from .contract import (
     EXIT_CHECK_FAILED,
     SCHEMA,
     WorkError,
 )
-from .gating import changed_tests, gate_error, inspect_item, red_on_parent
+from .gating import gate_error, inspect_item
 from .locking import holding_lock
 from .mirror import refresh_mirror
 from .package import Package
@@ -44,6 +39,7 @@ def done(
     *,
     verify: bool = True,
     check_only: bool = False,
+    clean: bool = False,
     on_check: Callable[[Check], None] | None = None,
     run: dict | None = None,
 ) -> dict:
@@ -52,7 +48,7 @@ def done(
     started = time.monotonic()
     extra = dict(run or {})
     try:
-        payload = _done(pkg, ident, verify=verify, check_only=check_only, on_check=on_check)
+        payload = _done(pkg, ident, verify=verify, check_only=check_only, clean=clean, on_check=on_check)
     except WorkError as err:
         target = err.details.get("id") or ident
         if target and err.code in ledger.FAILURES:
@@ -64,7 +60,8 @@ def done(
                           checks=[c["name"] for c in err.details.get("checks", []) if not c["passed"]] or None,
                           touches=_touch_count(pkg, target), gate_ms=int((time.monotonic() - started) * 1000),
                           attempt=None if check_only else block["attempt"],
-                          **ledger.failure_fields(err.details.get("checks"), findings), **extra)
+                          **ledger.failure_fields(err.details.get("checks"), findings,
+                                                  acceptance=_policy(pkg).acceptance), **extra)
             err.details["retry"] = block
         raise
     attempt = None if check_only else len(ledger.failures(pkg, payload["id"])) + 1
@@ -88,8 +85,7 @@ def retry_block(pkg: Package, ident: str, checks: list[dict] | None, findings: l
     """What a failed attempt tells whoever runs the next one: its number, how many the integration branch allows
     (`gate.max_attempts`), and the failing checks and tests. A failure of the same run or commit as an earlier one
     is the same attempt (ledger.failures)."""
-    base = base_ref(pkg) if cl.in_git(pkg.root) else None
-    allowed = gate.Policy.of((gate.manifest_at(pkg, base) if base else pkg.manifest) or {}, base or "").max_attempts
+    allowed = _policy(pkg).max_attempts
     key = str((run or {}).get("session_id") or head or "")
     earlier = ledger.failures(pkg, ident)
     attempt = len(earlier) + (0 if key and any(str(e.get("session_id") or e.get("head") or "") == key
@@ -98,6 +94,12 @@ def retry_block(pkg: Package, ident: str, checks: list[dict] | None, findings: l
     return {"attempt": attempt, "max_attempts": allowed, "retries_left": max(allowed - attempt, 0),
             "failing_checks": fields["failing_checks"] or [], "failing_tests": fields["failing_tests"] or [],
             "command": f"its brief --retry {ident}" if attempt < allowed else None}
+
+
+def _policy(pkg: Package) -> gate.Policy:
+    """The integration branch's gate settings (the package's own outside git)."""
+    base = base_ref(pkg) if cl.in_git(pkg.root) else None
+    return gate.Policy.of((gate.manifest_at(pkg, base) if base else pkg.manifest) or {}, base or "")
 
 
 def _touch_count(pkg: Package, ident: str) -> int | None:
@@ -114,6 +116,7 @@ def _done(
     *,
     verify: bool = True,
     check_only: bool = False,
+    clean: bool = False,
     on_check: Callable[[Check], None] | None = None,
 ) -> dict:
     """Check the item and, if it passes, set it `done`. With no ID, uses the item of the claim branch that is
@@ -122,9 +125,12 @@ def _done(
     First the branch is compared with the integration branch (`gate.inspect`): the Verify command comes from there,
     and test tampering or changes outside Touches refuse the item unless the integration branch's copy of the item
     has a Waiver that covers them (`its waive`). Then Verify, test and lint run, only in a scaffolded repo (a
-    planning package has no code to test). `check_only` does all of that but leaves the status alone, so it can run
-    again on a done item (the Stop hook does). Without `verify` the item is set done unchecked, and its Verified
-    field says so: `its drift` can't vouch for it, and `its land` still runs the checks.
+    planning package has no code to test), through the pipeline land and gate share (`pipeline.run_checks`). They
+    run in the checkout, unless `clean` or git ignores files under the item's Touches or the test paths: then in a
+    throwaway worktree of what a commit would hold, as land checks only what is committed. `check_only` does all of
+    that but leaves the status alone, so it can run again on a done item (the Stop hook does). Without `verify` the
+    item is set done unchecked, and its Verified field says so: `its drift` can't vouch for it, and `its land` still
+    runs the checks.
     """
     items = load_backlog(pkg)
     if ident is None:
@@ -155,36 +161,39 @@ def _done(
     blocking = inspection.blocking()
     if blocking:
         raise gate_error(ident, blocking, inspection)
-    verify_command = inspection.verify_command  # always the integration branch's, even when changes are waived
     results: list[dict] = []
     skipped = None
+    red = None
+    clean_run = None
     if not verify:
         skipped = "--no-verify"
     elif not pkg.repo_layout:
         skipped = "this is a planning package, not a scaffolded repo"
     else:
-        ignore = heldout.ignored_folders(pkg.root, inspection.policy.acceptance, items)
-        for check in checks_for(pkg, item, verify_command, inspection.policy.commands):
-            if on_check:
-                on_check(check)
-            results.append(run_check(check, pkg.root, inspection.policy.run, ignore=ignore))
-        failed = [r["name"] for r in results if not r["passed"]]
-        if failed:
-            raise WorkError(
-                "check_failed", f"{ident} is not done: {', '.join(failed)} failed", EXIT_CHECK_FAILED,
-                {"id": ident, "checks": results},
-            )
-        for finding in result_findings(results, changed_tests(pkg, inspection)):
-            inspection.add(finding)
-        blocking = [f for f in inspection.blocking() if f["kind"] in RESULT_KINDS]
-        if blocking:
-            raise gate_error(ident, blocking, inspection, checks=results)
-    red = None
-    if not skipped and item.status != "done":
-        red = red_on_parent(pkg, ident, inspection, verify_command)
-        blocking = [f for f in inspection.blocking() if f["kind"] == "tests_pass_on_parent"]
-        if blocking:
-            raise gate_error(ident, blocking, inspection)
+        ignored = pipeline.ignored_work(pkg, inspection, item.touches) if cl.in_git(pkg.root) else []
+        outcome, clean_run = _checks(pkg, ident, inspection, item, items, clean=clean or bool(ignored),
+                                     ignored=ignored, why="--clean" if clean else "ignored files", on_check=on_check)
+        results = outcome["checks"]
+        if outcome["reason"] == "check_failed":
+            failed = [r["name"] for r in results if not r["passed"]]
+            where = ""
+            if clean_run:
+                where = " in a clean checkout of what a commit would hold" + (
+                    f", without the files git ignores ({', '.join(ignored[:5])}): land never sees them. Commit them "
+                    "(git add -f) or rename them" if ignored else "")
+            raise WorkError("check_failed", f"{ident} is not done: {', '.join(failed)} failed{where}",
+                            EXIT_CHECK_FAILED, {"id": ident, "checks": results,
+                                                **({"clean": clean_run} if clean_run else {})})
+        if outcome["reason"] == "git_error":
+            raise WorkError("git_error", f"{ident} can't be checked: {outcome['message']}", details={"id": ident})
+        if outcome["reason"] is not None:
+            raise gate_error(ident, outcome["findings"], inspection, checks=results)
+        red = outcome.get("red_on_parent")
+        if ignored:
+            inspection.add({
+                "kind": "ignored_files", "files": ignored,
+                "message": f"git ignores {', '.join(ignored[:5])}, so a commit leaves them out and land won't see "
+                           "them; the checks passed without them, in a clean checkout"})
     manual = item.verify if item.verify and not item.verify_command else None
     common = {
         "schema": SCHEMA,
@@ -198,6 +207,7 @@ def _done(
         "findings": inspection.findings,
         "setup_files": inspection.setup_files,
         "red_on_parent": red,
+        "clean": clean_run,
     }
     common["warnings"] = inspection.warnings  # checks in warn mode: reported, never refusing
     waived = inspection.waived  # every other enforced finding refused the item above
@@ -233,6 +243,25 @@ def _done(
         "now_ready": [i.id for i in ready_items(items) if ident in i.depends_on],
         "merge_needed": off_integration_branch(pkg),
     }
+
+
+def _checks(pkg: Package, ident: str, inspection: gate.Inspection, item: BacklogItem, items: list[BacklogItem], *,
+            clean: bool, ignored: list[str], why: str, on_check: Callable[[Check], None] | None) -> tuple[dict, dict | None]:
+    """Run the item's checks through the shared pipeline: in the checkout, or with `clean` in a throwaway worktree
+    of the checkout as a commit would hold it. Returns the pipeline's verdict, and what the clean run was."""
+    red = item.status != "done"  # re-checking finished work (its verify, the Stop hook) needn't fail on the parent
+    if not clean or not cl.in_git(pkg.root):
+        ignore = heldout.ignored_folders(pkg.root, inspection.policy.acceptance, items)
+        return pipeline.run_checks(pkg, ident, inspection, item, pkg.root, ignore=ignore, keep_going=True, red=red,
+                                   on_check=on_check), None
+    ran = {"why": why, "ignored_files": ignored}
+    try:
+        commit = pipeline.snapshot(pkg.root)
+        with pipeline.scratch(pkg.root, commit, "done") as (tree, here):
+            return pipeline.run_checks(pkg, ident, inspection, item, here, tree=tree, keep_going=True, red=red,
+                                       on_check=on_check), ran
+    except gitx.GitError as exc:
+        return pipeline.verdict("git_error", str(exc)), ran
 
 
 def verify(pkg: Package, ident: str, *, on_check: Callable[[Check], None] | None = None,

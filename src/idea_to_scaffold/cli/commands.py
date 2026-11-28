@@ -146,7 +146,8 @@ def cmd_start(args: Namespace) -> int:
 def cmd_done(args: Namespace) -> int:
     _folder_for_id(args)
     return _run(args, lambda: service.done(args.dir, args.id, result=args.result, verify=not args.no_verify,
-                                           check_only=args.check, push=False if args.no_push else None,
+                                           check_only=args.check, clean=args.clean,
+                                           push=False if args.no_push else None,
                                            on_check=_announce(args), allow_test_changes=args.allow_test_changes,
                                            allow_outside_touches=args.allow_outside_touches),
                 render.done, render.done_error)

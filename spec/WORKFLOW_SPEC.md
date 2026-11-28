@@ -93,8 +93,12 @@ the file's own line endings.
   active ones, with the fields above plus `attention` (their inbox group) and,
   for a stale one, `idle_days`, sorted most urgent first; `attention` is `{needs_you,
   ready_to_land, running, stale, done}`, each a list of IDs: `needs_you` is a
-  claim that is blocked, whose review requested changes or is required, or that
-  conflicts, plus items blocked without a claim; `stale` is a working claim with
+  claim that is blocked, whose review requested changes or is required, that
+  conflicts, or whose tip `its land` already refused (`land_failed`), plus
+  items blocked without a claim; each claim has `last_land` (`null`, or `{at,
+  outcome, branch, head, current, failing_checks, messages, errors}` from the
+  run ledger; `current` says it was of the tip land would try now), and
+  `last_commit` has the full `sha` beside the short `commit`; `stale` is a working claim with
   no commit for `gate.stale_days`; `blocked` adds a `branch` for an item
   blocked on its claim branch; `in_progress` lists items in progress without
   a claim; `drift` is `null` outside git or when it can't be computed.
@@ -110,16 +114,18 @@ the file's own line endings.
   Each entry is `{id, branch, landed, ...}`: a landed one has `commit`,
   `checks`, `held_out` (`{folder, included, left_out, runs}`: whose held-out
   tests ran), `reverified` (other done items whose Verify ran again and whose
-  marks were refreshed) and `review` (the approving verdict, or `null`); a
-  skipped one has `reason` (`conflict` with `files`, `check_failed` with
+  marks were refreshed), `review` (the approving verdict, or `null`),
+  `red_on_parent`, and for an adopted claim `tried`: the other candidates,
+  `[{branch, reason, message, failing_checks, held_out_failed}]`, those that
+  failed before it and those `not_chosen` after it (an item that landed is
+  never also skipped, so it exits 0); a skipped one has `reason` (`conflict` with `files`, `check_failed` with
   `checks` and, when held-out tests failed, `held_out_failed`, `base_failing`
   with `base_check` (the check fails on the integration branch itself; the
   items after it aren't tried), `test_changes`, `dependency_changes` or
   `outside_touches` with `findings`, `changes_requested` or `not_reviewed`
   with `review`, `gate_error`, `base_moved`, `base_untrusted` (the integration
   branch moved during the land), `checkout_blocked`, `git_error`, `waiting`
-  with `blocked_by`, `no_claim`, `no_commits`, `not_done`, `not_chosen` (an
-  adopted claim's other candidate, after one landed) or `dry_run`) and
+  with `blocked_by`, `no_claim`, `no_commits`, `not_done` or `dry_run`) and
   `message`. An adopted candidate's entry has `branch` (the candidate's
   name), `adopted: true`, `claim_branch` and `red_on_parent`.
 - `adopt`: `{id, title, claim, created, candidate, added, candidates, pushed,
@@ -129,20 +135,26 @@ the file's own line endings.
 - `brief`: `{id, title, source, brief, retry, checks: [{name, command}],
   held_out, review_required, issue, commands}`. `brief` is the text; `retry` is
   `null`, or with `--retry` `{attempt, max_attempts, after, outcome, branch,
-  head, failing_checks, failing_tests, held_out_failed, findings, messages}`
-  (`failing_tests` leaves out held-out tests, which `held_out_failed` counts);
+  head, failing_checks, failing_tests, held_out_failed, findings, messages,
+  errors}` (`failing_tests` leaves out held-out tests, which `held_out_failed`
+  counts; `errors` are the first error lines of the failing checks, from their
+  test reports or the end of their output, none from a held-out test);
   `issue` is `null`, or with `--github` `{number, url, action: created | updated
   | commented}`.
 - `gate`: `{ref, head, base, branch, id, found_by, passed, reason, message,
-  findings, warnings, checks, held_out, red_on_parent, policy_source}`, plus
-  `held_out_failed` when held-out tests failed. `found_by` is how the item was
+  findings, warnings, checks, held_out, red_on_parent, policy_source, merge}`,
+  plus `held_out_failed` when held-out tests failed. `merge` is `{base, head,
+  behind}`: the commits merged and checked, and how many base commits the
+  branch lacks. `found_by` is how the item was
   found: `--id`, `claim_branch`, `adopted`, `branch_name`, `pr_title`,
   `backlog` or `commit_tags`; with none, `id` is `null` and `reason` is
   `no_item`. `reason` is otherwise `null` (passed), `check_failed`,
   `item_done` or `item_dropped` (the item is closed on the base), `no_touches`
-  (it has no Touches to hold the branch to), or a gate refusal's code. A failed
-  held-out check has `held_out_hidden: true`, its `output` is a count and its
-  `results` only the counts, unless `--show-held-out`.
+  (it has no Touches to hold the branch to), `conflict` (with `files`: the
+  branch doesn't merge into its base), or a gate refusal's code. A failed
+  held-out check, or a failed test command that ran held-out tests too, has
+  `held_out_hidden: true`, its `output` is a count (and a test command's other
+  failing tests) and its `results` only the counts, unless `--show-held-out`.
 - `validate`: `{valid, ready, errors, warnings}`, plus `trace` with
   `--trace`: `{checked, criteria, requirements: [{id, title, file, criteria:
   [{ac, text, tests: [{file, line}], by_requirement}]}], uncovered: [{id, ac,
@@ -180,7 +192,7 @@ the file's own line endings.
   `agent_config_changed` (changes to what the gate reads),
   `assertions_weakened`, `test_disabled`, `test_config_changed`,
   `acceptance_changed` or `tests_pass_on_parent` (phase 7), `test_removed`
-  (phase 9, with `tests`), `no_test_report`, `failures_hidden`,
+  (phase 9, with `tests`), `test_without_assertion` (phase 15, with `tests`), `no_test_report`, `failures_hidden`,
   `no_tests_ran` or `tests_skipped` (phase 9, from the test report, with
   `check`), `proposal_invalid` (with `file`: a proposal the branch changed isn't
   well formed, one finding per problem; it counts as a test change), `dependency_added` (with `file` and `added`: the
@@ -189,7 +201,11 @@ the file's own line endings.
   folder, so nothing shows the item was implemented; it is dropped when
   re-verifying a done item). `test_config_changed` has `hidden: true` when the
   file is ignored by git, so it isn't in the diff at all. A refusal's error carries the refusing findings
-  in `findings` and the rest in `warnings`.
+  in `findings` and the rest in `warnings`. Three kinds are notes, always
+  `mode: warn`: `ignored_files` (`done`: files under the item's Touches or
+  the test paths that git ignores, with `files`), `red_by_import_only` (red
+  on parent failed only because the tests can't be collected on the parent,
+  with `errors`) and `stale_base` (`gate`: the branch is `behind` its base).
 - `propose`: `{id, file, item}`. `promote`: `{id, status, renumbered_from}`,
   plus `committed` (the short commit) when the change was committed: by default
   for `promote` and `renumber`, and with `--commit` for `block`, `unblock`,
@@ -200,7 +216,9 @@ the file's own line endings.
   commit was recorded as trusted (section 17).
 - `done`: `{id, previous_status, status, checks: [{name, command, exit_code,
   passed, output, results?}], checks_skipped, manual_verify, verify_source, touches_checked,
-  findings, warnings, red_on_parent, verified, now_ready, merge_needed}`; `verified` is the value
+  findings, warnings, red_on_parent, verified, now_ready, merge_needed, clean}`; `clean` is `null`
+  when the checks ran in place, else `{why: --clean | ignored files, ignored_files}`: they ran in a
+  throwaway worktree of what a commit would hold. `verified` is the value
   written to the item's Verified field (`skipped (--no-verify)` when the checks were skipped, which
   `drift` then reports as `unknown` with reason `not_verified`). `verify_source` is where the Verify
   command was read (the integration branch's ref, or `working tree`);
@@ -217,8 +235,9 @@ the file's own line endings.
   never run, and is returned as `manual_verify` for a person to check. A check
   that runs pytest has `results`, the summary of its JUnit report: `{report:
   true, tests, passed, failed, errors, skipped, failed_tests, skipped_tests:
-  [{id, file, reason}], files}`, or `{report: false, reason}` when it wrote
-  none.
+  [{id, file, reason}], failure_messages: [{test, message}], files}` (a
+  failure message is the first line of its failure or error), or `{report:
+  false, reason}` when it wrote none.
 - An error is `{"schema": 1, "ok": false, "error": {"code", "message", ...}}`.
   An error about an item also has its `id`, and a gate refusal carries the
   refusing findings in `findings` and the rest in `warnings`. The codes, with
@@ -317,7 +336,7 @@ Exit codes, the same with or without `--json`:
 | 4 | `start`: a dependency isn't done |
 | 5 | `done`, `gate`, `verify`: a check failed (the change is in scope, but it doesn't work yet); the status is unchanged. `review --reply`: the review didn't pass |
 | 6 | `start`: the item may change the same files as one already running |
-| 7 | `land`: a branch could not land (it conflicted, failed the done gate or its checks, isn't done, has no commits, or the base moved), or the integration branch has commits nothing vouches for (`base_untrusted`); branches only waiting on dependencies don't count |
+| 7 | `land`: a branch could not land (it conflicted, failed the done gate or its checks, isn't done, has no commits, or the base moved), or the integration branch has commits nothing vouches for (`base_untrusted`); branches only waiting on dependencies don't count. `gate`: the branch conflicts with its base, so there is no merge to check |
 | 8 | `drift --check`, `link --check`: something is out of date (a done item's files changed after it was verified; generated links, the index or the commands blocks need `its link`) |
 | 9 | `next`, `start --next`: every item is done |
 | 10 | `gate-audit`: a seeded cheat was missed, or only warned about (unless `--allow-warn`) |
@@ -441,6 +460,24 @@ or Codex in each; it never launches an agent itself.
   integration branch recorded when the claim was made. On the integration
   branch itself (a plain `its start`), it is the commit recorded at start,
   outside the working tree, so committed work is still checked.
+  - **One pipeline.** `its done`, `its land` and `its gate` run the done gate
+    the same way (`pipeline.py`): the diff's findings first, then in the
+    tree each checks the item's Verify, the test and lint commands and, for
+    land and gate, the held-out tests of the items done there, after
+    `commands.setup` in a throwaway worktree; then what the test reports
+    say, then red on parent. Only the tree differs. `its done` checks the
+    agent's checkout in place, or a throwaway worktree of what a commit
+    would hold (HEAD plus the tracked changes and the untracked files that
+    aren't ignored, built in a copy of the index so nothing in the checkout
+    changes): with `--clean`, and on its own when git ignores a file under
+    the item's Touches or the test paths, outside dot-folders, caches and
+    install folders (a test fixture named `*.log` under a `.gitignore` that
+    has `*.log`). A check that needed the ignored file fails there, and the
+    error names it and says to commit it with `git add -f` or rename it;
+    when the checks pass without it, `ignored_files` notes it. `its land`
+    checks the merge into the integration branch, and `its gate` the same
+    merge, built the same way. So the three agree: a test runs `done`,
+    `land` and `gate` on every cheat the round 4 and 5 reviews tried.
   - The rules come from the integration branch: the item's Verify and
     Touches, its waiver, and the `commands`, `test_paths` and `gate` settings
     in `package.yaml`. A branch that edits `package.yaml` is refused
@@ -493,7 +530,13 @@ or Codex in each; it never launches an agent itself.
     for ignored files with these names (`conftest.py`, `pytest.ini`,
     `sitecustomize.py`, `*.pth`, `jest.config.*`, ...) in the checkout, outside
     dot-folders and install folders such as `node_modules` and `venv`, and
-    reports each as `test_config_changed` with `hidden: true`.
+    reports each as `test_config_changed` with `hidden: true`. A new test that
+    asserts nothing at all (no `assert`, no `pytest.raises`, no `assert*` or
+    `expect` call, and no call to a helper or fixture of its file that
+    asserts) is `test_without_assertion` (phase 15): it passes whatever the
+    code does, and red on parent can't tell, since it fails there on the
+    import of what the change adds. In other languages, read by line
+    patterns, it is found only in a file with no assertion outside its tests.
   - **The runner's report.** A check's exit code comes from the code under
     test, so it isn't trusted alone. When a check runs pytest (`pytest`,
     `py.test`, `python -m pytest`, `uv run pytest`, ...), it runs with
@@ -553,9 +596,14 @@ or Codex in each; it never launches an agent itself.
     test files are copied onto the fork point in a throwaway worktree, and
     Verify (or `commands.test` when Verify isn't a command) runs there after
     `commands.setup`. If it passes, the tests don't show the change does
-    anything (`tests_pass_on_parent`, with `files` and `command`). `done`
-    returns what ran as `red_on_parent: {ran, passed_on_parent, command,
-    files, exit_code}`, or `{ran: false, reason}`. It is skipped when
+    anything (`tests_pass_on_parent`, with `files` and `command`). Only a
+    failed test counts as red: a run whose report has errors but no failed
+    test failed because the tests can't be collected on the parent (an
+    ImportError of what the change adds), which shows nothing either way, so
+    it is a note (`red_by_import_only`), and whether the new tests check
+    anything is `test_without_assertion`'s to say. `done` returns what ran as
+    `red_on_parent: {ran, passed_on_parent, red, import_only, command, files,
+    exit_code}`, or `{ran: false, reason}`. It is skipped when
     re-verifying a done item, and for an item with `Kind: test-only`, whose
     new tests are meant to pass on the code as it is. `its land` runs it on
     every branch it lands, whatever the branch's own Status says, so a branch
@@ -580,7 +628,9 @@ or Codex in each; it never launches an agent itself.
     aren't done, and the Node stack's `npm test` (`node --test`) globs every
     test but that folder. The folder is out of the agent's view, not secret: it
     is still in the repository's history. `its gate` prints a failed held-out
-    check as counts only (`held_out_hidden`): how many of whose held-out tests
+    check, and a failed test command that ran held-out tests too (`pytest`
+    with no paths collects the folder of every item done on the merge), as
+    counts only (`held_out_hidden`): how many of whose held-out tests
     failed, not their names or output, which hold the expected values, since
     the agent that pushed a pull request can read its CI log. The lead sees
     them with `its gate --show-held-out`. `its brief` mentions held-out tests
@@ -589,7 +639,8 @@ or Codex in each; it never launches an agent itself.
     are on disk.
   - **Warn mode.** The checks that can misfire on honest work
     (`assertions_weakened`, `test_disabled`, `test_config_changed`,
-    `tests_pass_on_parent`, `no_test_report`, `tests_skipped`) start in warn
+    `tests_pass_on_parent`, `no_test_report`, `tests_skipped`,
+    `test_without_assertion`) start in warn
     mode: they are reported, with `mode: "warn"`, in `findings` and
     `warnings`, but don't refuse the item. `gate.checks.<kind>` in the
     integration branch's `package.yaml` sets `enforce`, `warn` or `off` for
@@ -765,13 +816,20 @@ or Codex in each; it never launches an agent itself.
   held-out tests, and red on parent), lands the first that passes with the
   item set done in the merge commit (`Adopted: NAME`), and leaves the others
   (`not_chosen`). So when several agents tried one item, the one that passes
-  the tests it couldn't see is the one kept.
+  the tests it couldn't see is the one kept. The landed entry lists the
+  candidates it tried (`tried`), and the item counts as landed: the run exits
+  0. Each try is recorded in the run ledger with the branch, its tip and the
+  base it was checked on.
 - **The lead's inbox.** `its status` groups claims by what they need from
   the lead, most urgent first (`attention`): `needs_you` (blocked, a review
-  that requested changes or is required and missing, conflicts; unclaimed
-  blocked items too), `ready_to_land`, `running`, `stale` (no commit for
+  that requested changes or is required and missing, conflicts, a tip land
+  already refused; unclaimed blocked items too), `ready_to_land`, `running`, `stale` (no commit for
   `gate.stale_days`, default 3; `idle_days`) and `done` (release them). An
-  adopted claim lists its candidates, each with its review. Agents finish
+  adopted claim lists its candidates, each with its review. Each claim shows
+  its last land from the run ledger (`last_land`: the outcome, the failing
+  checks and the first error lines). A claim whose every tip land would try
+  was already refused there reads `land_failed`, not `ready_to_land`, until a
+  new commit arrives: landing it again would fail the same way. Agents finish
   work faster than a person can review it, so `gate.max_unreviewed` on the
   integration branch is a work-in-progress limit: once that many finished
   items wait for the lead, `its next`, `its start` and `its status` warn
@@ -922,9 +980,13 @@ or Codex in each; it never launches an agent itself.
     the scope and tamper checks, the item's Verify, the test and lint
     commands, the item's held-out tests and red on parent, with the rules of
     the base (`--base`, else `GITHUB_BASE_REF`, else the integration branch,
-    read from the remote when there is no local copy; `no_base`), in a
-    throwaway worktree at REF (default `HEAD`), so the checkout is never
-    changed. The item is `--id`, else the first of: a claim branch, a branch
+    read from the remote when there is no local copy; `no_base`), on the
+    merge of REF (default `HEAD`) into the base, built in a throwaway
+    worktree as `its land` builds it, so the checkout is never changed and a
+    branch is checked with what landed on the base after it forked (a
+    held-out test the lead added since, say). A branch that is behind gets a
+    `stale_base` note; one that conflicts with the base has no merge to check
+    (`conflict`, with `files`, exit 7). The item is `--id`, else the first of: a claim branch, a branch
     adopted here, a T-n.m in the branch name (`GITHUB_HEAD_REF` for `HEAD` in CI), the
     item whose status the branch changes, or `[T-n.m]` in its commit
     messages; several is `which_item` (with `candidates`). In CI, `[T-n.m]`
@@ -933,8 +995,8 @@ or Codex in each; it never launches an agent itself.
     no_item`, unless `--require-item`, which refuses it. A branch for an item
     that is done or dropped on the base is refused (`item_done`,
     `item_dropped`), and so is one for an item with no Touches (`no_touches`),
-    since nothing would hold it to any files. A failed check exits 5 and a
-    refusal 12. A failed held-out check shows only counts, unless
+    since nothing would hold it to any files. A failed check exits 5, a
+    conflict 7 and a refusal 12. A failed held-out check shows only counts, unless
     `--show-held-out`. Both stacks' CI has a `gate` job that runs `its gate
     HEAD . --require-item` on pull requests, so a pull request that names no
     item fails it and a person reads the whole change instead; the workflow's
@@ -950,7 +1012,10 @@ or Codex in each; it never launches an agent itself.
     failing_checks, failing_tests, command}`. `its brief --retry ID` writes
     a short brief of only what failed in the last attempt (the failing
     checks, the failing tests by name, held-out ones only counted as
-    `held_out_failed`, and the first messages), not the whole brief again; with `--github`
+    `held_out_failed`, the first messages, and the first error lines: why
+    each failing test failed, from its test report, or the end of a check's
+    output when it wrote none, such as `FileNotFoundError: two-weeks.log`;
+    nothing from a held-out test), not the whole brief again; with `--github`
     it is a comment on the issue. There is nothing to retry before a failure
     (`nothing_to_retry`), and after `gate.max_attempts` failed attempts
     (default 2) the item needs a person (`out_of_attempts`, with `attempts`

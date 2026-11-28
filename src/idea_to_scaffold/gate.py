@@ -53,7 +53,8 @@ from .touches import covered
 TEST_KINDS = ("test_deleted", "assertions_removed", "skip_added", "verify_changed", "policy_changed",
               "item_changed", "other_item_changed", "agent_config_changed", "assertions_weakened", "test_disabled",
               "test_config_changed", "acceptance_changed", "tests_pass_on_parent", "test_removed",
-              "no_test_report", "failures_hidden", "no_tests_ran", "tests_skipped", "proposal_invalid")
+              "no_test_report", "failures_hidden", "no_tests_ran", "tests_skipped", "proposal_invalid",
+              "test_without_assertion")
 SCOPE_KINDS = ("outside_touches", "touches_changed", "no_changes")
 DEPENDENCY_KINDS = ("dependency_added",)
 # What `its waive --<group>` waives.
@@ -80,8 +81,13 @@ MODES = ("enforce", "warn", "off")
 # other check enforces. Only the RELAXABLE checks can be set to warn or off; the rest always enforce.
 DEFAULT_MODES = {"assertions_weakened": "warn", "test_disabled": "warn", "test_config_changed": "warn",
                  "tests_pass_on_parent": "warn", "no_test_report": "warn", "tests_skipped": "warn",
-                 "dependency_added": "warn"}
+                 "dependency_added": "warn", "test_without_assertion": "warn"}
 RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_ran"}
+# Findings that only ever inform: always `mode: warn`, whatever package.yaml says. `ignored_files`: files under the
+# item's scope that git ignores, so the checks ran without them (`its done`); `red_by_import_only`: the new tests
+# fail on the parent only because they can't import there, which shows nothing either way; `stale_base`: `its gate`
+# checked a merge with base commits the branch doesn't have.
+NOTES = frozenset({"ignored_files", "red_by_import_only", "stale_base"})
 DEFAULT_ACCEPTANCE = "tests/acceptance/"
 
 DEFAULT_TEST_PATHS = re.compile(
@@ -222,8 +228,9 @@ class Inspection:
         return [f for f in self.findings if f.get("mode") == "warn"]
 
     def add(self, finding: dict) -> None:
-        """Record a finding in the mode the integration branch's policy sets for its kind (`off` drops it)."""
-        mode = self.policy.mode(finding["kind"])
+        """Record a finding in the mode the integration branch's policy sets for its kind (`off` drops it). A
+        `NOTES` kind is always a warning."""
+        mode = "warn" if finding["kind"] in NOTES else self.policy.mode(finding["kind"])
         if mode != "off":
             self.findings.append({**finding, "mode": mode})
 

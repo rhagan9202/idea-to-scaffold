@@ -12,7 +12,7 @@ from argparse import Namespace
 from pathlib import Path
 
 from ..contract import WorkError
-from ..service import REFUSALS, Outcome, failure_report
+from ..service import NOTES, REFUSALS, Outcome, failure_report
 
 # --- the envelope ---------------------------------------------------------------------------------------------------
 
@@ -320,8 +320,13 @@ def done(out: Outcome, args: Namespace) -> None:
         return
     if p["checks_skipped"]:
         print(f"checks skipped: {p['checks_skipped']}")
+    if p.get("clean"):
+        print("checks ran in a clean checkout of what a commit would hold"
+              + (" (--clean)" if p["clean"]["why"] == "--clean" else ", because git ignores files the item may need"))
     for finding in p["findings"]:
-        if finding.get("mode") == "warn":
+        if finding["kind"] in NOTES:
+            print(f"  note: {finding['message']}")
+        elif finding.get("mode") == "warn":
             print(f"  warning: {finding['kind']}: {finding['message']} (warn mode: not refused yet)")
         else:
             print(f"  allowed: {finding['kind']}: {finding['message']}")
@@ -384,6 +389,7 @@ STATE_LABELS = {
     "changes_requested": "done, but its review requested changes",
     "not_reviewed": "done, waiting for an approving review (gate.require_review)",
     "conflicts": "done, but conflicts with the integration branch",
+    "land_failed": "done, but its land refused this commit",
     "waiting": "done, waiting on dependencies",
     "no_commits": "done, but no commits yet",
     "finished": "finished: release it",
@@ -495,6 +501,16 @@ def _claim_lines(c: dict) -> list[str]:
         lines.append(f"           {c['branch']}{_tail(c)}" + (f"  ({c['worktree']})" if c["worktree"] else ""))
     for other in c.get("conflicts_with", []):
         lines.append(f"           would conflict with {other['id']} in {', '.join(other['files'])}")
+    last = c.get("last_land")
+    if last and last["outcome"] != "landed":
+        when = (last.get("at") or "")[:16].replace("T", " ")
+        what = f"{last['outcome']}" + (f" ({', '.join(last['failing_checks'])})" if last.get("failing_checks") else "")
+        lines.append(f"           last land {when}: {what} on {last['branch']}"
+                     + ("" if last["current"] else " (an older commit)"))
+        for line in (last.get("errors") or last.get("messages") or [])[:3]:
+            lines.append(f"             {line}")
+        if c["state"] == "land_failed":
+            lines.append(f"           its brief --retry {c['id']} tells the agent what failed")
     return lines
 
 
@@ -577,11 +593,17 @@ def land(out: Outcome, args: Namespace) -> None:
     p = out.payload
     for landed in p["landed"]:
         print(f"landed {landed['id']} ({landed['branch']})")
+        for tried in landed.get("tried") or []:  # an adopted claim's other candidates
+            if tried["reason"] == "not_chosen":
+                print(f"  not tried: {tried['branch']} (landed from {landed['branch']}, which came first)")
+            else:
+                print(f"  tried first: {tried['branch']}: {tried['message']}")
     for skip in p["skipped"]:
         if skip["reason"] == "dry_run":
             print(f"would land {skip['id']} ({skip['branch']})")
             continue
-        print(f"not landed: {skip['id']}: {skip['message']}")
+        where = f" ({skip['branch']})" if skip.get("branch") else ""
+        print(f"not landed: {skip['id']}{where}: {skip['message']}")
         for check in skip.get("checks", []):
             if not check["passed"]:
                 print(f"  {check['name']} failed (exit {check['exit_code']}): {check['command']}")

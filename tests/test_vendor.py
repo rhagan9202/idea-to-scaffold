@@ -45,10 +45,11 @@ def test_land_keeps_the_candidate_that_passes_the_held_out_tests(repo: Path, rem
     code, status = run_json(capsys, "status", str(repo))
     assert status["ready_to_land"] == ["T-2.1"], status
     code, landed = run_json(capsys, "land", "--dir", str(repo), "--push", "--release")
-    assert code == 7, landed  # the first candidate failed its held-out tests
+    assert code == 0 and landed["skipped"] == [], landed  # the item landed, so the land did (B9)
     assert [(x["branch"], x["landed"]) for x in landed["landed"]] == [("copilot/store", True)]
-    first = next(x for x in landed["skipped"] if x["branch"] == "claude/store")
-    assert first["reason"] == "check_failed" and first["held_out_failed"] == ["T-2.1"], first
+    first = landed["landed"][0]["tried"][0]  # the first candidate failed its held-out tests
+    assert first["branch"] == "claude/store" and first["reason"] == "check_failed", first
+    assert first["held_out_failed"] == ["T-2.1"] and "T-2.1 was not landed" not in first["message"], first
     assert "Adopted: copilot/store" in git(remote, "log", "-1", "--format=%B", "main")
     backlog = git(remote, "show", "main:docs/planning/07-backlog.md")
     block = backlog[backlog.index("### T-2.1 "):]
@@ -102,8 +103,8 @@ def test_each_candidate_gets_its_own_review_and_land_respects_it(repo: Path, rem
     text = capsys.readouterr().out
     assert "- claude/store (claude)  1 commit(s)" in text and "review: changes requested (blocker src/streak/store.py)" in text
     code, landed = run_json(capsys, "land", "--dir", str(repo), "--push", "--release")
-    assert code == 7 and [x["branch"] for x in landed["landed"]] == ["codex/store"], landed
-    assert [(x["branch"], x["reason"]) for x in landed["skipped"]] == [("claude/store", "changes_requested")]
+    assert code == 0 and [x["branch"] for x in landed["landed"]] == ["codex/store"], landed
+    assert [(x["branch"], x["reason"]) for x in landed["landed"][0]["tried"]] == [("claude/store", "changes_requested")]
     message = git(remote, "log", "-1", "--format=%B", "main")
     assert "Adopted: codex/store" in message and "Reviewed: approved" in message
 
@@ -263,9 +264,10 @@ def test_branches_from_claude_copilot_and_codex_land_through_the_gate(repo: Path
     assert agents == {"claude/T-2.1-store": "claude", "pr:5": "copilot"}  # a PR's agent is named at adopt
 
     code, landed = run_json(capsys, "land", "--dir", str(repo), "--push", "--release")
-    assert code == 7, landed  # Claude's branch failed T-2.1's held-out test
+    assert code == 0 and landed["skipped"] == [], landed
     assert [(x["id"], x["branch"]) for x in landed["landed"]] == [("T-2.1", "pr:5"), ("T-2.2", "codex/T-2.2-streak")]
-    assert [(x["branch"], x["reason"]) for x in landed["skipped"]] == [("claude/T-2.1-store", "check_failed")]
+    tried = landed["landed"][0]["tried"]  # Claude's branch failed T-2.1's held-out test
+    assert [(x["branch"], x["reason"]) for x in tried] == [("claude/T-2.1-store", "check_failed")]
     log = git(remote, "log", "--format=%B", "-2", "main")
     assert "Adopted: pr:5" in log and "Adopted: codex/T-2.2-streak" in log
     backlog = git(remote, "show", "main:docs/planning/07-backlog.md")

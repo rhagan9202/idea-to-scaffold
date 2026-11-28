@@ -254,6 +254,7 @@ def read_report(path: Path, runner: Runner = PYTEST, cwd: Path | None = None) ->
         return {**head, "report": False, "reason": f"the test report isn't valid XML ({exc})"}
     counts = {"tests": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0}
     failed: list[str] = []
+    messages: list[dict] = []  # why each failed: the first line of its failure or error, for a retry brief
     skipped: list[dict] = []
     files: set[str] = set()
     for ident, file, case in runner.cases(root):
@@ -267,6 +268,10 @@ def read_report(path: Path, runner: Runner = PYTEST, cwd: Path | None = None) ->
         elif "failure" in tags or "error" in tags:
             counts["failed" if "failure" in tags else "errors"] += 1
             failed.append(ident)
+            mark = case.find("failure" if "failure" in tags else "error")
+            why = _first_line((mark.get("message") or mark.text or "") if mark is not None else "")
+            if why:
+                messages.append({"test": ident, "message": why})
         elif "skipped" in tags:
             counts["skipped"] += 1
             mark = case.find("skipped")
@@ -275,7 +280,12 @@ def read_report(path: Path, runner: Runner = PYTEST, cwd: Path | None = None) ->
         else:
             counts["passed"] += 1
     return {**head, "report": True, **counts, "failed_tests": failed[:LIST_LIMIT], "skipped_tests": skipped,
-            "files": sorted(files)}
+            "failure_messages": messages[:LIST_LIMIT], "files": sorted(files)}
+
+
+def _first_line(text: str) -> str:
+    line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    return line[:200] + ("..." if len(line) > 200 else "")
 
 
 def _in(file: str, paths: set[str]) -> bool:

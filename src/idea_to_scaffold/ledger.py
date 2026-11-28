@@ -36,6 +36,7 @@ FAILURES = ("check_failed", "gate_error", "no_fork_point", "test_changes", "depe
             "no_changes")  # the outcomes of `done`, `land` and `gate` that end an attempt at the item
 KEPT_TESTS = 20
 KEPT_MESSAGES = 10
+KEPT_ERROR_LINES = 5  # the last lines of a check's output, when it wrote no test report
 COMPARABLE = 20  # items a group needs before its rate is compared with another's
 
 
@@ -86,13 +87,38 @@ def record(pkg: Package, item: str, event: str, outcome: str, **fields) -> None:
         pass
 
 
-def failure_fields(checks: list[dict] | None, findings: list[dict] | None) -> dict:
+def failure_fields(checks: list[dict] | None, findings: list[dict] | None, *, acceptance: str | None = None) -> dict:
     """What a failed attempt records for `its brief --retry`: the failing checks, the failing tests their test
-    reports name, and the findings' messages (a few of each)."""
+    reports name, the findings' messages, and the first error lines (`errors`): why each failing test failed, from
+    the test report, or the last lines of a check's output when it wrote none (B12: `ENOENT: no such file` says what
+    "verify failed" doesn't). Nothing from the held-out tests in `acceptance` (the folder) goes in `errors`: their
+    messages hold the expected values."""
     failing = [c for c in checks or [] if not c.get("passed")]
     tests = sorted({t for c in failing for t in (c.get("results") or {}).get("failed_tests") or []})
     return {"failing_checks": [c["name"] for c in failing] or None, "failing_tests": tests[:KEPT_TESTS] or None,
-            "messages": [str(f.get("message")) for f in findings or []][:KEPT_MESSAGES] or None}
+            "messages": [str(f.get("message")) for f in findings or []][:KEPT_MESSAGES] or None,
+            "errors": error_lines(failing, acceptance) or None}
+
+
+def error_lines(failing: list[dict], acceptance: str | None) -> list[str]:
+    """A few lines that say why the failing checks failed, none of them from a held-out test."""
+    folder = "/" + acceptance.strip("/") + "/" if acceptance else None
+    out: list[str] = []
+    for check in failing:
+        if check.get("name") == "acceptance":
+            continue
+        results = check.get("results") or {}
+        if results.get("report"):
+            for m in results.get("failure_messages") or []:
+                if not folder or folder not in "/" + str(m.get("test", "")).split("::", 1)[0]:
+                    out.append(f"{check['name']}: {m.get('test')}: {m.get('message')}")
+            continue
+        output = str(check.get("output") or "")
+        if folder and folder.strip("/") in output:  # it ran held-out tests, and can't be told apart from them
+            continue
+        tail = [ln.strip() for ln in output.splitlines() if ln.strip()][-KEPT_ERROR_LINES:]
+        out += [f"{check['name']}: {ln[:200]}" for ln in tail]
+    return out[:KEPT_MESSAGES]
 
 
 def of(pkg: Package, item: str) -> list[dict]:
@@ -179,7 +205,8 @@ def _attempt(e: dict) -> bool | None:
     event, outcome = e.get("event"), e.get("outcome")
     if event == "done" and not e.get("check_only"):
         return outcome == "passed"
-    if event == "land" and e.get("branch") and (outcome == "landed" or outcome in FAILURES) and not e.get("collateral"):
+    adopted = e.get("adopted", bool(e.get("branch")))  # older records named the branch for candidates only
+    if event == "land" and adopted and (outcome == "landed" or outcome in FAILURES) and not e.get("collateral"):
         return outcome == "landed"
     return None
 

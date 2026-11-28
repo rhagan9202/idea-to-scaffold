@@ -22,24 +22,19 @@ commit that is neither pushed nor made by `its`, land refuses (`base_untrusted`)
 """
 from __future__ import annotations
 
-import shutil
 import subprocess
-import tempfile
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, ledger, trust
+from . import gate, gitx, heldout, ledger, pipeline, trust
 from . import review as reviews
 from .backlog import BACKLOG, BacklogItem, blocked_by, load_backlog, load_proposals, parse_backlog, set_field
-from .checks import RESULT_KINDS, Check, checks_for, result_findings, run_check
+from .checks import Check, run_check
 from .contract import EXIT_NOT_LANDED, SCHEMA, WorkError
-from .gating import changed_tests, red_on_parent
-from .ids import META_FILES
-from .linker import link_package
 from .locking import holding_lock
-from .mirror import BACKLOG_JSON, refresh_mirror
+from .mirror import refresh_mirror
 from .package import Package
 from .touches import covered
 from .verified import SKIPPED_MARK, touches_hash_at
@@ -48,11 +43,6 @@ from .view import integration_branch, remote_of, shown
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return gitx.run(cwd, *args)
-
-
-def _generated(pkg: Package) -> set[str]:
-    """Files `its` regenerates, whose conflicts land resolves by regenerating them."""
-    return {shown(pkg, rel) for rel in META_FILES} | {shown(pkg, BACKLOG_JSON)}
 
 
 def _item_at(pkg: Package, ref: str, ident: str) -> BacklogItem | None:
@@ -163,6 +153,7 @@ def land(
 
     landed: list[dict] = []
     skipped: list[dict] = []
+    held_out = gate.Policy.of(gate.manifest_at(pkg, "HEAD") or {}, "HEAD").acceptance  # kept out of the ledger
     ready, early = _candidates(pkg, "HEAD", ids, fetch=fetch)
     skipped += early
     pending = list(ready)
@@ -181,32 +172,30 @@ def land(
             pending.remove((claim, options))
             progress = True
             chosen: dict | None = None
+            tried: list[dict] = []  # an adopted claim's candidates that didn't land, in the order they were tried
             for ref, cand in options:  # an adopted claim's candidates, in turn: the first that passes lands
                 if chosen is not None:
-                    skipped.append({"id": claim.id, "branch": cand["name"] if cand else claim.branch,
-                                    "reason": "not_chosen", "landed": False,
-                                    "message": f"{claim.id} landed from {chosen['branch']}, which was tried first"})
+                    tried.append({"id": claim.id, "branch": cand["name"] if cand else claim.branch,
+                                  "reason": "not_chosen", "landed": False,
+                                  "message": f"{claim.id} landed from {chosen['branch']}, which was tried first"})
                     continue
                 outcome = _land_one(pkg, claim, ref, verify=verify, dry_run=dry_run, on_check=on_check,
                                     remote=remote, require_review=require_review, candidate=cand)
-                (landed if outcome["landed"] else skipped).append(outcome)
                 if not dry_run:
-                    reason = "landed" if outcome["landed"] else outcome.get("reason", "skipped")
-                    failed = reason in ledger.FAILURES
-                    why = outcome.get("findings") or ([{"message": outcome["message"]}] if outcome.get("message") else [])
-                    ledger.record(pkg, claim.id, "land", reason,
-                                  findings=sorted({f["kind"] for f in outcome.get("findings", [])}) or None,
-                                  checks=[c["name"] for c in outcome.get("checks", []) if not c["passed"]] or None,
-                                  branch=cand["name"] if cand else None, agent=cand.get("agent") if cand else None,
-                                  head=gitx.out(root, "rev-parse", "--verify", "--quiet", ref, check=False).strip()
-                                  or None, attempt=len(ledger.failures(pkg, claim.id)) + 1 if failed else None,
-                                  collateral=True if reason == "base_failing" else None,
-                                  **(ledger.failure_fields(outcome.get("checks"), why) if failed else {}))
+                    _record(pkg, claim, ref, cand, outcome, held_out)
                 if outcome["landed"]:
                     chosen = outcome
-                if outcome.get("reason") == "base_failing":
+                elif outcome.get("reason") == "base_failing":
                     broken = outcome
                     break
+                else:
+                    tried.append(outcome)
+            if chosen is not None:  # the item landed: the candidates tried before it, and after, are its story
+                landed.append(chosen)
+                if tried:
+                    chosen["tried"] = [_tried(claim.id, t) for t in tried]
+            else:
+                skipped += tried + ([broken] if broken is not None and broken["id"] == claim.id else [])
     for claim, _ in pending if broken is not None else []:
         skipped.append({"id": claim.id, "branch": claim.branch, "reason": "base_failing", "landed": False,
                         "message": f"not tried: {broken['message']}"})
@@ -237,6 +226,34 @@ def land(
         "released": released, "pushed": pushed, "base_trust": trusted,
         "proposals": [shown(pkg, pkg.rel(p)) for p, _ in load_proposals(pkg)],
     }
+
+
+def _record(pkg: Package, claim: cl.Claim, ref: str, cand: dict | None, outcome: dict, held_out: str) -> None:
+    """The ledger record of one try at landing: what `its status` shows as the last land, and what `its brief
+    --retry` reads back. `base` is the integration branch the merge was checked on."""
+    root = pkg.root
+    reason = "landed" if outcome["landed"] else outcome.get("reason", "skipped")
+    failed = reason in ledger.FAILURES
+    why = outcome.get("findings") or ([{"message": outcome["message"]}] if outcome.get("message") else [])
+    ledger.record(pkg, claim.id, "land", reason,
+                  findings=sorted({f["kind"] for f in outcome.get("findings", [])}) or None,
+                  checks=[c["name"] for c in outcome.get("checks", []) if not c["passed"]] or None,
+                  branch=cand["name"] if cand else claim.branch, adopted=bool(cand),
+                  agent=cand.get("agent") if cand else None,
+                  head=gitx.out(root, "rev-parse", "--verify", "--quiet", ref, check=False).strip() or None,
+                  base=gitx.out(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).strip() or None,
+                  attempt=len(ledger.failures(pkg, claim.id)) + 1 if failed else None,
+                  collateral=True if reason == "base_failing" else None,
+                  **(ledger.failure_fields(outcome.get("checks"), why, acceptance=held_out) if failed else {}))
+
+
+def _tried(ident: str, outcome: dict) -> dict:
+    """A candidate that didn't land, as the landed item's entry lists it."""
+    message = str(outcome.get("message") or outcome.get("reason"))
+    return {"branch": outcome.get("branch"), "reason": outcome.get("reason"),
+            "message": message.removesuffix(f"; {ident} was not landed"),
+            "failing_checks": [c["name"] for c in outcome.get("checks", []) if not c["passed"]] or None,
+            "held_out_failed": outcome.get("held_out_failed") or None}
 
 
 def check_base(pkg: Package, base: str, remote: str | None, *, accept: bool = False, write: bool = True) -> str:
@@ -296,18 +313,16 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
         inspection = gate.inspect(pkg, claim.id, "HEAD", head=ref, setup_files=setup)
     except gate.GateError as exc:
         return {**result, "reason": "gate_error", "message": f"{claim.id} can't be checked: {exc}"}
-    blocking = inspection.blocking()
-    if blocking:
-        tests = [f for f in blocking if f["kind"] in gate.TEST_KINDS]
-        return {**result, "reason": gate.refusal(blocking), "findings": blocking,
-                "message": (tests or blocking)[0]["message"]}
+    refused = pipeline.refusal(inspection)
+    if refused:
+        return {**result, "reason": refused["reason"], "findings": refused["findings"], "message": refused["message"]}
     refused = reviews.land_refusal(pkg, claim.id, inspection, require=require_review or reviews.needs_review(inspection))
     if refused:
         return {**result, **refused}
     review = reviews.standing(pkg, claim.id, inspection)
     approved = review if review and review["current"] and review["passed"] else None
     conflicts = cl.conflicting_files(root, "HEAD", ref)
-    generated = _generated(pkg)
+    generated = pipeline.generated_files(pkg)
     real = [f for f in conflicts or [] if f not in generated]
     if real:
         return {**result, "reason": "conflict", "files": real,
@@ -320,98 +335,85 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
         return {**result, "reason": "base_untrusted",
                 "message": f"{integration_branch(pkg)} moved to a commit its didn't make while landing; run its land "
                            "again to see it"}
-    prefix = _git(root, "rev-parse", "--show-prefix").stdout.strip()
     item_title = (inspection.planned or _item_at(pkg, ref, claim.id) or BacklogItem(claim.id, "", 3, 0, 0)).title
-    scratch = Path(tempfile.mkdtemp(prefix="its-land-"))
-    tree = scratch / "merge"
-    if _git(root, "worktree", "add", "--detach", "--quiet", str(tree), before).returncode != 0:
-        shutil.rmtree(scratch, ignore_errors=True)
-        return {**result, "reason": "git_error", "message": "couldn't create a worktree to test the merge in"}
+    message = f"Land {claim.id}: {item_title}".rstrip(": ")
+    trailers = [f"Adopted: {candidate['name']}"] if candidate else []
+    if approved:  # a trailer, so the history says what review the landed content had
+        trailers.append(f"Reviewed: approved {approved['at'][:10]} ({approved['digest']})")
+    if trailers:
+        message += "\n\n" + "\n".join(trailers)
     try:
-        message = f"Land {claim.id}: {item_title}".rstrip(": ")
-        trailers = [f"Adopted: {candidate['name']}"] if candidate else []
-        if approved:  # a trailer, so the history says what review the landed content had
-            trailers.append(f"Reviewed: approved {approved['at'][:10]} ({approved['digest']})")
-        if trailers:
-            message += "\n\n" + "\n".join(trailers)
-        merged = _merge_in(tree, prefix, ref, message, generated)
-        if "reason" in merged:
-            return {**result, **merged}
-        checks: list[dict] = []
-        held: dict | None = None
-        reverified: list[str] = []
-        if verify and pkg.repo_layout:
-            here = tree / prefix if prefix else tree
-            commands = inspection.policy.commands
-            settings = inspection.policy.run
-            item = inspection.planned or _item_at(pkg, ref, claim.id)
-            plan = checks_for(pkg, item, inspection.verify_command, commands, acceptance=True) if item else []
-            folder = prefix + inspection.policy.acceptance
-            done_there = heldout.done_ids(load_backlog(Package.load(here)))
-            if candidate:  # landing sets the item done, so its own held-out tests count
-                done_there = set(done_there) | {claim.id}
-            try:  # held-out tests of items not done on the merged result stay out (heldout.py)
-                held = heldout.show_for(tree, folder, done_there)
-            except gitx.GitError as exc:
-                return {**result, "reason": "git_error", "message": str(exc)}
-            if held is not None and not held["runs"]:  # every held-out test belongs to an item that isn't done yet
-                plan = [c for c in plan if c.name != "acceptance"]
-            if commands.get("setup") and plan:  # a fresh worktree has no installed dependencies yet
-                setup = run_check(Check("setup", commands["setup"]), here, settings)
-                if not setup["passed"]:
-                    return {**result, "reason": "check_failed", "checks": [setup],
-                            "message": f"setup ({commands['setup']}) failed in the merge worktree; "
-                                       f"{claim.id} was not landed"}
-            for check in plan:
-                if on_check:
-                    on_check(claim.id, check)
-                checks.append(run_check(check, here, settings))
-                if not checks[-1]["passed"]:
-                    break
-            if checks and not checks[-1]["passed"]:
-                return _failed(pkg, claim, result, checks, plan[len(checks) - 1], tree, here, before, folder,
-                               commands, settings, held)
-            for finding in result_findings(checks, changed_tests(pkg, inspection)):
-                inspection.add(finding)
-            refused = [f for f in inspection.blocking() if f["kind"] in RESULT_KINDS]
-            if refused:
-                return {**result, "reason": "test_changes", "findings": refused, "checks": checks,
-                        "message": f"{refused[0]['message']}; {claim.id} was not landed"}
-            # what its done runs on the branch, whatever the branch's Status says: do its new tests fail without it?
-            result["red_on_parent"] = red_on_parent(pkg, claim.id, inspection, inspection.verify_command)
-            refused = [f for f in inspection.blocking() if f["kind"] == "tests_pass_on_parent"]
-            if refused:
-                return {**result, "reason": "test_changes", "findings": refused, "checks": checks,
-                        "message": f"{refused[0]['message']}; {claim.id} was not landed"}
-            others = _reverify(pkg, claim.id, tree, here, before, settings, on_check)
-            if "reason" in others:
-                return {**result, **others, "checks": checks + others.pop("checks", [])}
-            checks += others["checks"]
-            reverified = others["reverified"]
-            _mark_landed(here, tree, claim.id, before, reverified, set_done=bool(candidate))
-        elif candidate:  # no checks ran (--no-verify, or a planning package), but the item still becomes done
-            _mark_landed(tree / prefix if prefix else tree, tree, claim.id, before, [], set_done=True,
-                         skipped=not verify)
-        commit = _git(tree, "rev-parse", "HEAD").stdout.strip()
-        with holding_lock(pkg):
-            if _git(root, "rev-parse", "HEAD").stdout.strip() != before:
-                return {**result, "reason": "base_moved", "checks": checks,
-                        "message": "the integration branch moved while the checks ran; run its land again"}
-            ff = _git(root, "merge", "--ff-only", "--quiet", commit)
-            if ff.returncode != 0:
-                return {**result, "reason": "checkout_blocked", "checks": checks,
-                        "message": "the merged result passed, but your checkout couldn't be moved to it: "
-                                   f"{ff.stderr.strip() or ff.stdout.strip()}"}
-            trust.record(root, integration_branch(pkg), commit)
-        refresh_mirror(pkg)
-        return {**result, "landed": True, "commit": commit, "checks": checks, "warnings": inspection.warnings,
-                "held_out": held, "reverified": reverified, "review": approved,
-                "checks_skipped": None if (verify and pkg.repo_layout) else
-                ("--no-verify" if not verify else "this is a planning package, not a scaffolded repo")}
-    finally:
-        _git(root, "worktree", "remove", "--force", str(tree))
-        shutil.rmtree(scratch, ignore_errors=True)
-        _git(root, "worktree", "prune")
+        with pipeline.scratch(root, before, "land") as (tree, here):
+            checked = _check_merge(pkg, claim, ref, inspection, tree, here, before, message, generated, verify=verify,
+                                   candidate=candidate, on_check=on_check)
+    except gitx.GitError as exc:
+        return {**result, "reason": "git_error", "message": f"couldn't check the merge in a worktree: {exc}"}
+    if "reason" in checked:
+        return {**result, **checked}
+    commit, checks = checked["commit"], checked["checks"]
+    with holding_lock(pkg):
+        if _git(root, "rev-parse", "HEAD").stdout.strip() != before:
+            return {**result, "reason": "base_moved", "checks": checks,
+                    "message": "the integration branch moved while the checks ran; run its land again"}
+        ff = _git(root, "merge", "--ff-only", "--quiet", commit)
+        if ff.returncode != 0:
+            return {**result, "reason": "checkout_blocked", "checks": checks,
+                    "message": "the merged result passed, but your checkout couldn't be moved to it: "
+                               f"{ff.stderr.strip() or ff.stdout.strip()}"}
+        trust.record(root, integration_branch(pkg), commit)
+    refresh_mirror(pkg)
+    return {**result, "landed": True, "commit": commit, "checks": checks, "warnings": inspection.warnings,
+            "held_out": checked["held_out"], "reverified": checked["reverified"], "review": approved,
+            "red_on_parent": checked["red_on_parent"],
+            "checks_skipped": None if (verify and pkg.repo_layout) else
+            ("--no-verify" if not verify else "this is a planning package, not a scaffolded repo")}
+
+
+def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspection, tree: Path, here: Path,
+                 before: str, message: str, generated: set[str], *, verify: bool, candidate: dict | None,
+                 on_check: Callable[[str, Check], None] | None) -> dict:
+    """In the throwaway worktree `tree` at `before`: merge `ref`, run the done gate's checks on the merged result
+    (the shared pipeline, as `its gate` runs them), check again the done items the merge touched, and write the
+    Verified marks into the merge commit. Returns why not (`reason`), or the commit to fast-forward to."""
+    prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
+    merged = pipeline.merge_into(tree, prefix, ref, message, generated)
+    if merged:
+        return merged
+    out: dict = {"checks": [], "held_out": None, "reverified": [], "red_on_parent": None}
+    if verify and pkg.repo_layout:
+        item = inspection.planned or _item_at(pkg, ref, claim.id)
+        if item is None:
+            return {"reason": "not_found", "message": f"{claim.id} isn't in the backlog, so it has no checks to run"}
+        policy = inspection.policy
+        folder = prefix + policy.acceptance
+        done_there = heldout.done_ids(load_backlog(Package.load(here)))
+        if candidate:  # landing sets the item done, so its own held-out tests count
+            done_there = set(done_there) | {claim.id}
+        outcome = pipeline.run_checks(pkg, claim.id, inspection, item, here, tree=tree, acceptance=True,
+                                      done=done_there, on_check=(lambda c: on_check(claim.id, c)) if on_check else None)
+        checks = outcome["checks"]
+        out.update(held_out=outcome.get("held_out"), red_on_parent=outcome.get("red_on_parent"))
+        if outcome["reason"] == "git_error":
+            return {"reason": "git_error", "message": outcome["message"]}
+        if outcome["reason"] == "check_failed" and checks and checks[-1]["name"] == "setup":
+            return {"reason": "check_failed", "checks": checks,
+                    "message": f"{outcome['message']} in the merge worktree; {claim.id} was not landed"}
+        if outcome["reason"] == "check_failed":
+            failed = checks[-1]
+            return _failed(pkg, claim, {}, checks, Check(failed["name"], failed["command"]), tree, here, before,
+                           folder, policy.commands, policy.run, out["held_out"])
+        if outcome["reason"] is not None:
+            return {"reason": outcome["reason"], "findings": outcome["findings"], "checks": checks,
+                    "red_on_parent": out["red_on_parent"], "message": f"{outcome['message']}; {claim.id} was not landed"}
+        others = _reverify(pkg, claim.id, tree, here, before, policy.run, on_check)
+        if "reason" in others:
+            return {**others, "checks": checks + others.pop("checks", [])}
+        out.update(checks=checks + others["checks"], reverified=others["reverified"])
+        _mark_landed(here, tree, claim.id, before, out["reverified"], set_done=bool(candidate))
+    elif candidate:  # no checks ran (--no-verify, or a planning package), but the item still becomes done
+        _mark_landed(here, tree, claim.id, before, [], set_done=True, skipped=not verify)
+    out["commit"] = _git(tree, "rev-parse", "HEAD").stdout.strip()
+    return out
 
 
 BASE_CHECKED = ("test", "lint", "acceptance")  # Verify is the item's own: it is meant to fail without the item
@@ -510,23 +512,3 @@ def _mark_landed(here: Path, tree: Path, ident: str, before: str, others: list[s
     if wrote:
         _git(tree, "add", "--", str(merged.path_of(BACKLOG)))
         _git(tree, "commit", "--quiet", "--amend", "--no-edit")
-
-
-def _merge_in(tree: Path, prefix: str, ref: str, message: str, generated: set[str]) -> dict:
-    """Merge `ref` into the throwaway worktree, regenerating its generated files. {} on success, else why not."""
-    merge = _git(tree, "merge", "--no-ff", "--no-edit", "-m", message, ref)
-    if merge.returncode != 0:
-        unresolved = _git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
-        mine = [f[len(prefix):] if prefix and f.startswith(prefix) else f for f in unresolved]
-        if not unresolved or any(f not in generated for f in mine):
-            return {"reason": "conflict", "files": mine, "message": merge.stderr.strip() or merge.stdout.strip()}
-        for f in unresolved:  # generated files: take ours, regenerate below
-            _git(tree, "checkout", "--ours", "--", f)
-            _git(tree, "add", "--", f)
-        if _git(tree, "commit", "--no-edit", "--quiet").returncode != 0:
-            return {"reason": "conflict", "files": mine}
-    merged = Package.load(tree / prefix if prefix else tree)
-    if link_package(merged):  # the merged docs may need fresh links and index
-        _git(tree, "add", "--all", "--", str(merged.planning_dir))
-        _git(tree, "commit", "--quiet", "--amend", "--no-edit")
-    return {}
