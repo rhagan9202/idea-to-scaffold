@@ -256,7 +256,7 @@ def test_a_scratch_tree_reaches_nothing_of_the_leads_repository(repo: Path, caps
             assert all(r.startswith("refs/heads/") for r in gitx.out(top, "for-each-ref", "--format=%(refname)")
                        .split())
             assert gitx.out(top, "remote").strip() == ""
-            assert Path(gitx.out(top, "rev-parse", "--absolute-git-dir").strip()).parent == top
+            assert Path(gitx.out(top, "rev-parse", "--absolute-git-dir").strip()).parent.resolve() == top.resolve()
             assert locking.state_dir(top) != locking.state_dir(repo)
             assert gitx.out(top, "status", "--porcelain").strip() == ""  # one commit of everything it has
             runner.lock()
