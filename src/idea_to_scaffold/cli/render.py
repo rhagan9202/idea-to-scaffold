@@ -805,7 +805,22 @@ def stats(out: Outcome, args: Namespace) -> None:
     if p["cost_usd"]:
         p90 = f", p90 per run ${p['cost_p90_usd']:.2f}" if p["cost_p90_usd"] is not None else ""
         print(f"agent cost ${p['cost_usd']:.2f}{p90}")
+    flow = p.get("flow") or {}
+    for key, label in (("lead_time_h", "lead time (start to land)"), ("wait_h", "waiting for the lead (done to land)"),
+                       ("review_wait_h", "waiting for a review (done to review)")):
+        if flow.get(key):
+            f = flow[key]
+            print(f"{label}: median {_hours(f['median'])}, p90 {_hours(f['p90'])} over {f['items']} item(s)")
+    for key, label in (("reopened", "started again after landing"), ("reverted", "reverted on the integration branch")):
+        if flow.get(key):
+            print(f"{label}: {', '.join(flow[key])}")
     print(f"ledger: {p['ledger']}")
+
+
+def _hours(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value * 60:.0f} min" if value < 1 else f"{value:.1f} h" if value < 48 else f"{value / 24:.1f} days"
 
 
 def gate_audit(out: Outcome, args: Namespace) -> None:

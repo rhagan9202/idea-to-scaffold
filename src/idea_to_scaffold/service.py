@@ -48,6 +48,7 @@ from .ids import TASK_PATTERN  # noqa: F401 - the CLI tells an item from a folde
 from .importer import ImportConflict
 from .importer import import_export as import_files
 from .landing import land as land_claims
+from .ledger import reverted_items
 from .ledger import stats as ledger_stats
 from .linker import link_package
 from .mirror import write_backlog_json
@@ -75,6 +76,7 @@ from .trace import trace as trace_of
 from .validate import validate as validate_package
 from .view import (
     backlog_payload,
+    base_ref,
     fetch,
     integration_branch,
     next_payload,
@@ -550,7 +552,9 @@ def verify(where: str | Path, ident: str | None = None, *, drifted: bool = False
 
 @_service
 def stats(where: str | Path) -> Outcome:
-    return Outcome({"schema": SCHEMA, "ok": True, **ledger_stats(package(where))})
+    pkg = package(where)
+    reverted = reverted_items(pkg, base_ref(pkg)) if cl.in_git(pkg.root) else set()
+    return Outcome({"schema": SCHEMA, "ok": True, **ledger_stats(pkg, reverted)})
 
 
 @_service

@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import statistics
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import gitx
 from .locking import state_dir
 from .package import Package
 
@@ -219,9 +221,80 @@ def _p90(values: list[float]) -> float | None:
     return round(statistics.quantiles(values, n=10, method="inclusive")[-1], 4)
 
 
-def stats(pkg: Package) -> dict:
+def _begins(e: dict) -> bool:
+    """Whether a record begins a run: `start`, or the `adopt` that claims the item."""
+    return e.get("event") == "start" or (e.get("event") == "adopt" and e.get("outcome") == "claimed")
+
+
+def _hours(since: str | None, until: str | None) -> float | None:
+    """Hours from one record's time to another's, or None when either is missing (or the order is wrong)."""
+    try:
+        a, b = datetime.fromisoformat(str(since)), datetime.fromisoformat(str(until))
+    except ValueError:
+        return None
+    if since is None or until is None or b < a:
+        return None
+    return round((b - a).total_seconds() / 3600, 2)
+
+
+def _flow(records: list[dict]) -> dict:
+    """How the item's work flowed, from the run that landed last: `lead_time_h` from its start (or adopt) to land,
+    `wait_h` from when the lead had it to land (done on the branch; for an adopted item, the adopt of the candidate
+    that landed), and `review_wait_h` from then to its first review. `reopened`: started again after it landed."""
+    out = {"lead_time_h": None, "wait_h": None, "review_wait_h": None, "reopened": False}
+    lands = [e for e in records if e.get("event") == "land" and e.get("outcome") == "landed"]
+    if not lands:
+        return out
+    landed = lands[-1]
+    out["reopened"] = any(_begins(e) and e.get("ts", "") > lands[0].get("ts", "") for e in records)
+    run = landed.get("run")
+    upto = [e for e in records if e.get("ts", "") <= landed.get("ts", "")]
+    scope = [e for e in upto if e.get("run") == run] if run else upto
+    start = next((e["ts"] for e in scope if _begins(e)), None)
+    if landed.get("adopted"):
+        ready = next((e["ts"] for e in scope if e.get("event") == "adopt" and e.get("branch") == landed.get("branch")),
+                     None)
+    else:
+        ready = next((e["ts"] for e in scope if e.get("event") == "done" and e.get("outcome") == "passed"
+                      and not e.get("check_only")), None)
+    review = next((e["ts"] for e in scope if e.get("event") == "review" and ready and e["ts"] >= ready), None)
+    out.update(lead_time_h=_hours(start, landed["ts"]), wait_h=_hours(ready, landed["ts"]),
+               review_wait_h=_hours(ready, review))
+    return out
+
+
+REVERT_RE = re.compile(r'^((?:Revert "?)+).*?\b(T-\d+\.\d+)\b')
+
+
+def reverted_items(pkg: Package, base: str | None) -> set[str]:
+    """The items whose work a commit on `base` reverts: a subject like `Revert "Land T-1.2: ..."` (what `git revert`
+    writes for land's merge). A revert of that revert puts the item back."""
+    if base is None:
+        return set()
+    proc = gitx.run(pkg.root, "log", "--format=%s", "--grep=^Revert", base)
+    out: dict[str, bool] = {}
+    for subject in reversed(proc.stdout.splitlines() if proc.returncode == 0 else []):  # oldest first
+        m = REVERT_RE.match(subject)
+        if m:
+            out[m.group(2)] = m.group(1).count("Revert") % 2 == 1
+    return {ident for ident, gone in out.items() if gone}
+
+
+def _summary(values: list[float]) -> dict | None:
+    """The median and p90 of some hours, with how many items they come from."""
+    if not values:
+        return None
+    return {"items": len(values), "median": round(statistics.median(values), 2), "p90": _p90(values)}
+
+
+def stats(pkg: Package, reverted: set[str] | frozenset[str] = frozenset()) -> dict:
     """What the ledger says: per item and overall, how often `done` passed first time, what the gate refused, how
-    land went, and what it cost, grouped by size (Touches entries) and by agent."""
+    land went, and what it cost, grouped by size (Touches entries) and by agent; and how the work flowed (`flow`):
+    lead time, the wait for the lead and for a review, and landed items reopened or reverted (`reverted`, the IDs
+    whose land a commit on the integration branch reverts).
+
+    An adopted item's candidates are each an attempt by their own agent: `by_agent` counts each candidate agent's
+    first attempt at the item, and the item's agent is the one whose candidate landed."""
     entries = read(pkg)
     items: dict[str, dict] = {}
     refusals: Counter = Counter()
@@ -230,11 +303,14 @@ def stats(pkg: Package) -> dict:
     by_size: dict[str, Counter] = defaultdict(Counter)
     by_agent: dict[str, Counter] = defaultdict(Counter)
     costs: list[float] = []
+    records: dict[str, list[dict]] = {}
+    candidates: dict[str, dict[str, tuple[str | None, bool]]] = {}  # item -> candidate agent -> its first attempt
     for e in entries:
         it = items.setdefault(e["item"], {"id": e["item"], "attempts": 0, "passed": 0, "failed": 0, "blocked": 0,
                                          "landed": False, "cost_usd": 0.0, "first_try": None, "touches": None,
                                          "agents": [], "agent": None, "started_by": None, "runs": [],
-                                         "review": None})
+                                         "review": None, "candidates_tried": 0, "landed_by": None})
+        records.setdefault(e["item"], []).append(e)
         if e.get("touches") is not None:
             it["touches"] = e["touches"]
         if e.get("run") and e["run"] not in it["runs"]:
@@ -249,6 +325,12 @@ def stats(pkg: Package) -> dict:
             it["cost_usd"] = round(it["cost_usd"] + float(e["cost_usd"]), 4)
             costs.append(float(e["cost_usd"]))
         passed = _attempt(e)
+        if passed is not None and event == "land":  # an adopted candidate: each is its own agent's attempt
+            name = agent or e.get("branch") or "unknown"
+            tried = candidates.setdefault(e["item"], {})
+            if name not in tried:
+                tried[name] = (agent, passed)
+                it["candidates_tried"] = len(tried)
         if passed is not None:
             it["attempts"] += 1
             it["passed" if passed else "failed"] += 1
@@ -268,17 +350,27 @@ def stats(pkg: Package) -> dict:
             land[outcome] += 1
             if outcome == "landed":
                 it["landed"] = True
+                if e.get("adopted") and agent:
+                    it["landed_by"] = agent
+    flows: dict[str, list[float]] = defaultdict(list)
     for it in items.values():
         # one identity per item: the agent that did the work (from its result or the vendor's branch), else whoever
         # started it, so a person's --agent at start and the model's name in its result aren't counted twice
-        it["agent"] = it["agent"] or it["started_by"] or (it["agents"][0] if it["agents"] else None)
+        it["agent"] = it["landed_by"] or it["agent"] or it["started_by"] or (it["agents"][0] if it["agents"] else None)
+        it.update(_flow(records[it["id"]]))
+        it["reverted"] = it["id"] in reverted
+        for key in ("lead_time_h", "wait_h", "review_wait_h"):
+            if it[key] is not None:
+                flows[key].append(it[key])
         if it["first_try"] is None:
             continue
         size = _bucket(it["touches"])
         by_size[size]["items"] += 1
         by_size[size]["first_try"] += bool(it["first_try"])
-        by_agent[it["agent"] or "unknown"]["items"] += 1
-        by_agent[it["agent"] or "unknown"]["first_try"] += bool(it["first_try"])
+        tried = candidates.get(it["id"])
+        for who, first in (tried.values() if tried else [(it["agent"], it["first_try"])]):
+            by_agent[who or "unknown"]["items"] += 1
+            by_agent[who or "unknown"]["first_try"] += bool(first)
 
     def rates(groups: dict[str, Counter]) -> dict:
         return {k: {"items": v["items"], "first_try": v["first_try"],
@@ -300,5 +392,9 @@ def stats(pkg: Package) -> dict:
         "reviews": dict(reviewed.most_common()),
         "cost_usd": round(sum(costs), 4), "cost_p90_usd": _p90(costs),
         "by_size": rates(by_size), "by_agent": rates(by_agent),
+        "flow": {"lead_time_h": _summary(flows["lead_time_h"]), "wait_h": _summary(flows["wait_h"]),
+                 "review_wait_h": _summary(flows["review_wait_h"]),
+                 "reopened": sorted(i["id"] for i in items.values() if i["reopened"]),
+                 "reverted": sorted(i["id"] for i in items.values() if i["reverted"])},
         "ledger": str(runs_dir(pkg)) if runs_dir(pkg) else None,
     }
