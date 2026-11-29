@@ -165,7 +165,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("dir", nargs="?", default=".", help=dir_help)
     s.add_argument("--base", help=base_help)
     s.add_argument("--fetch", action="store_true", help=fetch_help)
-    s.add_argument("--json", action="store_true", help=json_help)
+    s.add_argument("--json", action="store_true", help=json_help + " (with --watch, one line per reading)")
+    s.add_argument("--watch", action="store_true",
+                   help="keep it current: read the status again whenever a branch, the backlog or the state changes")
+    s.add_argument("--interval", type=float, default=2.0, metavar="SECONDS",
+                   help="with --watch, how often to look for a change (default 2)")
+    s.add_argument("--notify", metavar="CMD",
+                   help="with --watch, run CMD when a claim enters needs you or ready to land "
+                        "(it gets ITS_ID, ITS_ATTENTION, ITS_STATE and ITS_MESSAGE)")
     s.set_defaults(func=commands.cmd_status)
 
     s = add("claims", "list claim branches (its/<ID>-...), local and remote, and which would conflict")

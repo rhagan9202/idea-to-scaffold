@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 from argparse import Namespace
 from collections.abc import Callable
 from pathlib import Path
@@ -173,7 +174,32 @@ def cmd_set_status(args: Namespace) -> int:
 # --- lead -----------------------------------------------------------------------------------------------------------
 
 def cmd_status(args: Namespace) -> int:
-    return _run(args, lambda: service.status(args.dir, base=args.base, fetch_first=args.fetch), render.status)
+    if args.notify and not args.watch:
+        raise WorkError("usage", "--notify needs --watch: it runs when a claim changes group while status watches")
+    if not args.watch:
+        return _run(args, lambda: service.status(args.dir, base=args.base, fetch_first=args.fetch), render.status)
+    if args.interval <= 0:
+        raise WorkError("usage", "--interval is in seconds, and must be more than 0")
+    from ..watch import watch
+    pkg = service.package(args.dir)
+    tty = not args.json and is_terminal(sys.stdout)
+
+    def read(fetch_now: bool) -> dict:
+        try:
+            return service.status(args.dir, base=args.base, fetch_first=fetch_now).payload
+        except WorkError as err:  # a backlog half-way through an edit: say so, and keep watching
+            return {"ok": False, "error": {"code": err.code, "message": str(err)}}
+
+    def show(payload: dict) -> None:
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
+            return
+        lines = (render.status_lines(payload) if payload.get("ok", True)
+                 else [f"its: {payload['error']['message']}"])
+        stamp = f"watching every {args.interval:g} s, last read {time.strftime('%H:%M:%S')} (Ctrl-C stops)"
+        print(("\x1b[H\x1b[2J" if tty else "\n") + "\n".join([*lines, "", stamp]), flush=True)
+
+    return watch(pkg, read, show, interval=args.interval, fetch=args.fetch, notify_command=args.notify)
 
 
 def cmd_claims(args: Namespace) -> int:
