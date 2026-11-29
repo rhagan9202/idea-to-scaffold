@@ -208,6 +208,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-verify", action="store_true", help="only the checks of the change; run no commands")
     s.add_argument("--show-held-out", action="store_true",
                    help="print failed held-out tests in full (for the lead: CI logs show only their count)")
+    s.add_argument("--stage", choices=("all", "changes", "held-out"), default="all",
+                   help="changes: all but the held-out tests; held-out: only them, for a second CI job that fetches "
+                        "the store (default: all)")
     s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_gate)
 

@@ -1090,7 +1090,8 @@ or Codex in each; it never launches an agent itself.
   surface an agent works on: `its done`, the Stop hook and a launcher's `done
   --result` run in the agent's checkout and are pre-checks it can skip, and a
   vendor's cloud agent runs none of them. A pull request merged without `its
-  land` is gated only when its CI runs `its gate` and the merge requires that
+  land` is gated only when its CI runs `its gate` from a workflow the pull
+  request can't change (`its-gate.yml`, below) and the merge requires that
   check to pass. The plain flow, where an agent
   works on the integration branch itself, isn't enforced: nothing stands
   between that agent and the branch.
@@ -1272,12 +1273,35 @@ or Codex in each; it never launches an agent itself.
     `item_dropped`), and so is one for an item with no Touches (`no_touches`),
     since nothing would hold it to any files. A failed check exits 5, a
     conflict 7 and a refusal 12. A failed held-out check shows only counts, unless
-    `--show-held-out`. Both stacks' CI has a `gate` job that runs `its gate
-    HEAD . --require-item` on pull requests, so a pull request that names no
-    item fails it and a person reads the whole change instead; the workflow's
-    token is read-only (`permissions: contents: read`), no checkout keeps it
-    (`persist-credentials: false`), and each action is pinned to a commit.
-    The gate job checks out with `fetch-depth: 0`.
+    `--show-held-out`. `--stage` splits the run for CI (phase 20): `changes`
+    is all but the held-out tests, `held-out` the diff's findings and the
+    held-out tests alone (no Verify, test or lint, no red on parent), `all`
+    (the default) both. A REF that is the pull request's head commit (the
+    event's `pull_request.head.sha`) takes the pull request's branch and
+    title, as `HEAD` does.
+  - **The trusted gate workflow** (phase 20). A workflow on `pull_request`
+    runs the pull request's own copy of the file, which the pull request can
+    rewrite, so a gate defined there is advisory. Both stacks scaffold
+    `.github/workflows/its-gate.yml`, on `pull_request_target`: GitHub runs
+    the base branch's copy, which checks out the base, fetches the pull
+    request's head commit (`refs/pull/N/head`) and runs `its gate <head sha>
+    . --require-item` on it, so the workflow, the rules and `its` itself are
+    the base's. Its first job, `changes` (`--stage changes`), has no secrets
+    and no held-out tests. The second, `held-out`, needs the first, fetches
+    the store in one step with `ITS_HELD_OUT_TOKEN` (the store's repository
+    is `ITS_HELD_OUT_REPO`, else this one), and runs `--stage held-out`.
+    Both have a read-only token (`permissions: contents: read`), no checkout
+    keeps it (`persist-credentials: false`), uv writes no cache (a cache
+    written from `pull_request_target` would be the base branch's), and each
+    action is pinned to a commit; both check out with `fetch-depth: 0`. The
+    two jobs must be required checks on the integration branch (branch
+    protection or a ruleset) for any merge that skips `its land`, an agent's
+    merge included: nothing else makes a merge wait for them. CI's `gate`
+    job still runs `its gate HEAD . --require-item --stage changes` on
+    `pull_request`, without the store, as an early, advisory result. What it
+    doesn't stop: the code under test in the `held-out` job can read the
+    held-out tests it runs with, and print them to the log (a sandbox runner
+    is later work).
   - **One targeted retry.** A failed `done` (not `--check`), `gate` or
     `land` of the item is an attempt: one per agent run (its `session_id`)
     or per commit, so running `its done` again on the same work, or landing

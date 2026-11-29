@@ -452,3 +452,52 @@ def test_scaffold_writes_the_oracle_settings(plan: Path, tmp_path: Path):
     assert "{held_out}" in manifest["commands"]["acceptance"]
     assert manifest["commands"]["entry"] == "uv run python -m streak"
     assert (root / "src/streak/__main__.py").is_file()
+
+
+# --- item 14: the gate from a trusted workflow ---------------------------------------------------------------------
+
+def test_the_trusted_workflow_gates_the_head_in_two_stages(repo: Path, remote: Path, tmp_path: Path,  # noqa: F811
+                                                            capsys, monkeypatch):
+    from idea_to_scaffold import heldout
+
+    from .test_loop import manifest, stored
+    from .test_parallel import git, run_json
+    from .test_vendor import STORE as VENDOR_STORE
+    from .test_vendor import vendor_branch
+    manifest(repo)
+    git(repo, "push", "-q", "origin", "main")
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": VENDOR_STORE})
+    vendor_branch(remote, tmp_path, "claude/store", {"src/streak/store.py": "def remove():\n    return 0\n"},
+                  message="feat: store")  # names no item: the pull request's title does
+    ci = tmp_path / "ci"
+    git(tmp_path, "clone", "-q", str(remote), str(ci))  # pull_request_target checks out the base, main
+    git(ci, "fetch", "-q", "origin", "+refs/heads/claude/store:refs/remotes/pull/7")  # the workflow's fetch step
+    sha = git(ci, "rev-parse", "refs/remotes/pull/7")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"title": "Store [T-2.1]", "head": {"sha": sha}}}))
+    for name, value in (("GITHUB_EVENT_PATH", str(event)), ("GITHUB_HEAD_REF", "claude/store"),
+                        ("GITHUB_BASE_REF", "main"), ("GITHUB_ACTIONS", "true")):
+        monkeypatch.setenv(name, value)
+    workflow = (Path(audit.__file__).parent / "templates/stacks/python/.github/workflows/its-gate.yml").read_text()
+    assert "pull_request_target:" in workflow and "--stage changes" in workflow and "--stage held-out" in workflow
+    assert workflow.index("ITS_HELD_OUT_TOKEN") > workflow.index("--stage changes")  # only the second job has it
+
+    code, out = run_json(capsys, "gate", sha, str(ci), "--require-item", "--stage", "changes")
+    assert out["id"] == "T-2.1" and out["branch"] == "claude/store" and out["stage"] == "changes", out
+    assert "acceptance" not in {c["name"] for c in out["checks"]} and not out["held_out"], out
+    assert code == 0 and out["passed"], out
+
+    git(ci, "fetch", "-q", "origin", f"+{heldout.STORE_REF}:{heldout.STORE_REF}")  # the second job's store step
+    code, out = run_json(capsys, "gate", sha, str(ci), "--require-item", "--stage", "held-out")
+    assert {c["name"] for c in out["checks"]} == {"acceptance"} and out["red_on_parent"] is None, out
+    assert code == 5 and out["held_out_failed"] == ["T-2.1"], out
+
+
+def test_a_ref_that_isnt_the_pull_requests_head_keeps_its_own_name(repo: Path, tmp_path: Path, monkeypatch):  # noqa: F811
+    from idea_to_scaffold import pr_gate
+    from idea_to_scaffold.package import Package
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"title": "x [T-2.1]", "head": {"sha": "0" * 40}}}))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_HEAD_REF", "claude/other")
+    assert pr_gate.branch_of(Package.load(repo), "main") == "main"

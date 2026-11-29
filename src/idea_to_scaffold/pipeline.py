@@ -67,7 +67,8 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
                tree: Path | None = None, acceptance: bool = False, done: set[str] | None = None,
                ignore: list[str] | tuple[str, ...] = (), keep_going: bool = False, red: bool = True,
                strength: bool = False, on_check: Callable[[Check], None] | None = None,
-               then: Callable[[judge.CheckRunner], dict] | None = None) -> dict:
+               then: Callable[[judge.CheckRunner], dict] | None = None,
+               only: tuple[str, ...] | None = None) -> dict:
     """Run the item's checks in `here` (the package folder of the tree being checked) and judge them.
 
     `tree` is the throwaway worktree `here` is in, if any: setup runs there, and the held-out folders are set up
@@ -81,13 +82,14 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
 
     The checks run in a `judge.CheckRunner`'s tree: for a throwaway `tree`, a scratch copy of it with a repository
     of its own (`gate.check_tree: worktree` runs them in `tree` itself), else in place. `then`, when the checks pass,
-    runs in the same tree (land checks again there the done items the merge touched) and its result is `then`."""
+    runs in the same tree (land checks again there the done items the merge touched) and its result is `then`.
+    `only` runs just the checks it names (`its gate --stage held-out`: the acceptance check)."""
     box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
         acceptance and tree is not None and inspection.policy.acceptance_run in heldout.OUTSIDE) else None
     try:
         return _run_checks(pkg, ident, inspection, item, here, tree=tree, acceptance=acceptance, done=done,
                            ignore=ignore, keep_going=keep_going, red=red, strength=strength, on_check=on_check,
-                           box=box, then=then)
+                           box=box, then=then, only=only)
     finally:
         if box is not None:
             shutil.rmtree(box, ignore_errors=True)
@@ -96,11 +98,14 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
 def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: BacklogItem, here: Path, *,
                 tree: Path | None, acceptance: bool, done: set[str] | None, ignore: list[str] | tuple[str, ...],
                 keep_going: bool, red: bool, strength: bool, on_check: Callable[[Check], None] | None,
-                box: Path | None, then: Callable[[judge.CheckRunner], dict] | None) -> dict:
+                box: Path | None, then: Callable[[judge.CheckRunner], dict] | None,
+                only: tuple[str, ...] | None = None) -> dict:
     policy = inspection.policy
     prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     folder = prefix + policy.acceptance
     plan = checks_for(pkg, item, inspection.verify_command, policy.commands, acceptance=acceptance)
+    if only is not None:
+        plan = [c for c in plan if c.name in only]
     held = None
     if tree is not None:
         try:

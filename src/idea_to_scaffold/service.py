@@ -484,10 +484,10 @@ def brief(where: str | Path, ident: str, *, retry: bool = False, github: bool = 
 @_service
 def gate(where: str | Path, ref: str | None = None, *, base: str | None = None, ident: str | None = None,
          require_item: bool = False, verify: bool = True, show_held_out: bool = False,
-         on_check: Callable[[str, Any], None] | None = None) -> Outcome:
+         on_check: Callable[[str, Any], None] | None = None, stage: str = "all") -> Outcome:
     """The done gate on a branch, for CI. Exit 0 if it passes, 5 if a check fails, 12 if the gate refuses it."""
     payload = gate_ref(package(where), ref or "HEAD", base=base, ident=ident, require_item=require_item, verify=verify,
-                       show_held_out=show_held_out, on_check=on_check)
+                       show_held_out=show_held_out, on_check=on_check, stage=stage)
     code = gate_exit(payload)
     if not code:
         return Outcome(payload)

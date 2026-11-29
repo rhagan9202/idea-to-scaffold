@@ -39,10 +39,10 @@ jobs:
       - run: uvx --from "${its_source}" its validate . --trace
         continue-on-error: true
   gate:
-    # The done gate on the pull request, with the target branch's rules: scope and tamper checks, the item's Verify,
-    # test, lint, its held-out tests and red on parent. With land, this is the one gate every surface meets,
-    # including agents that never run its (a vendor's cloud agent opening a pull request). A pull request that names
-    # no item fails (--require-item), and a failed held-out test shows here only as a count.
+    # Advisory: the done gate on the pull request without its held-out tests, so the result shows next to the tests.
+    # This file is the pull request's own copy, which it can rewrite, so it is not the gate: its-gate.yml is, run
+    # from the base branch (pull_request_target) with the held-out tests in a second job. Make its-gate's two jobs
+    # the required checks. A pull request that names no item fails (--require-item).
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -54,15 +54,4 @@ jobs:
         with:
           python-version: "${runtime}"
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
-      # The held-out tests a clone doesn't have (its heldout), fetched with a token this step alone gets, so the code
-      # the gate runs never has it. Kept in another repository: set the ITS_HELD_OUT_REPO variable (owner/name) and
-      # an ITS_HELD_OUT_TOKEN secret that can read it.
-      - name: Fetch the held-out tests
-        env:
-          REPO: ${{ vars.ITS_HELD_OUT_REPO || github.repository }}
-          TOKEN: ${{ secrets.ITS_HELD_OUT_TOKEN || github.token }}
-        run: >-
-          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          fetch --no-tags "https://github.com/$REPO.git" "+refs/its/held-out:refs/its/held-out"
-          || echo "no held-out store in $REPO"
-      - run: uvx --from "${its_source}" its gate HEAD . --require-item
+      - run: uvx --from "${its_source}" its gate HEAD . --require-item --stage changes

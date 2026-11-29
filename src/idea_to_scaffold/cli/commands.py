@@ -227,7 +227,7 @@ def cmd_gate(args: Namespace) -> int:
         args.dir, args.ref = args.ref, None
     return _run(args, lambda: service.gate(args.dir, args.ref, base=args.base, ident=args.id,
                                            require_item=args.require_item, verify=not args.no_verify,
-                                           show_held_out=args.show_held_out,
+                                           show_held_out=args.show_held_out, stage=args.stage,
                                            on_check=_announce_item(args)), render.gate)
 
 
