@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -330,7 +332,11 @@ def test_a_store_in_the_repositorys_refs_moves_out(repo: Path, capsys):  # noqa:
     heldout.store_write(repo, {"T-2.1/test_a.py": HELD_TEST.encode()}, [], "a store")
     store = heldout.store_repo(repo)
     assert gitx.run(repo, "fetch", "-q", str(store), f"{heldout.STORE_REF}:{heldout.STORE_REF}").returncode == 0
-    shutil.rmtree(store)  # as before phase 20: the ref in the repository, no bare store
+    def writable(func, path, _exc):  # git's objects are read-only, which Windows won't delete
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    # as before phase 20: the ref in the repository, no bare store
+    shutil.rmtree(store, **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
     code, out = run_json(capsys, "heldout", "list", str(repo))
     assert code == 0 and out["migrated"] == "moved" and out["items"][0]["id"] == "T-2.1", out
     assert gitx.run(repo, "rev-parse", "--verify", "-q", heldout.STORE_REF).returncode != 0
