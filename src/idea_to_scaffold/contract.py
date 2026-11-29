@@ -94,7 +94,7 @@ ERRORS: dict[str, Code] = {
     "behind_remote": Code("`start` on the integration branch: it is behind its remote copy, so its backlog is "
                           "stale; pull first", fields=("branch", "base", "behind")),
     "blocked": Code("`start`: a dependency isn't done", (EXIT_BLOCKED,), ("blocked_by",)),
-    "check_failed": Code("`done`: a check failed", (EXIT_CHECK_FAILED,), ("checks",)),
+    "check_failed": Code("`done`, `gate`: a check failed", (EXIT_CHECK_FAILED,), ("checks",)),
     "claim_branch": Code("`adopt`: the branch is an `its` claim branch already, which `its land` takes as it is",
                          fields=("branch",)),
     "claimed": Code("`start`, `adopt`: another branch holds the item's claim", fields=("claim",)),
@@ -153,8 +153,25 @@ ERRORS: dict[str, Code] = {
     "nothing_to_adopt": Code("`adopt`: the branch has no commits the integration branch lacks",
                              fields=("branch",)),
     "nothing_to_retry": Code("`brief --retry`: the item has no failed attempt since it was started or adopted"),
-    "nothing_ready": Code("`start --next`: nothing can start, and `reason` says why; exit 9 when every item is done",
-                          (EXIT_NOTHING_READY, EXIT_COMPLETE), ("reason",)),
+    "nothing_ready": Code("`next`, `start --next`: nothing can start, and `reason` says why; exit 9 when every item "
+                          "is done. `land`: nothing was ready to land", (EXIT_NOTHING_READY, EXIT_COMPLETE),
+                          ("reason",)),
+    "not_landed": Code("`land`: a branch ready to land didn't (`skipped` names them, and the payload says why)",
+                       (EXIT_NOT_LANDED,), ("skipped",)),
+    "conflict": Code("`gate`: the branch conflicts with its base, so there is no merge to check", (EXIT_NOT_LANDED,)),
+    "no_item": Code("`gate --require-item`: the branch names no backlog item", (EXIT_REFUSED,)),
+    "item_closed": Code("`gate`: the item is done or dropped on the base, so no branch can be for it",
+                        (EXIT_REFUSED,)),
+    "no_touches": Code("`gate`: the item has no Touches on the base, so the gate can't tell what the branch may "
+                       "change", (EXIT_REFUSED,)),
+    "review_not_passed": Code("`review --reply`: the review didn't pass (changes requested, or inconclusive)",
+                              (EXIT_CHECK_FAILED,), ("outcome",)),
+    "drifted": Code("`drift --check`: a done item's files changed after it was verified, or it was never verified",
+                    (EXIT_DRIFT,), ("drifted", "unverified")),
+    "invalid": Code("`validate`, `import`: the package has errors", fields=("errors",)),
+    "uncovered": Code("`validate --trace`: a Must acceptance criterion has no test that names it",
+                      fields=("uncovered",)),
+    "aborted": Code("`scaffold --force`: replacing the folder wasn't confirmed, so nothing changed"),
     "nothing_to_review": Code("`review`: the branch only changes the backlog"),
     "outside_touches": Code(_REFUSAL + "scope changes (files outside Touches, or Touches changed); the lead waives "
                             "them with `its waive <ID> --outside-touches`", (EXIT_REFUSED,),
@@ -162,8 +179,9 @@ ERRORS: dict[str, Code] = {
     "overlap": Code("`start`: the item may change the same files as one already running", (EXIT_OVERLAP,),
                     ("overlaps", "touches_listed", "overlapping_touches")),
     "placeholder": Code("the item has a placeholder ID; `its promote` gives it a permanent one"),
-    "push_failed": Code("`land --push`: the branches landed locally, but the push failed", (EXIT_RETRY,),
-                        ("landed", "skipped")),
+    "push_failed": Code("`land --push`: the branches landed locally, but the push failed; the payload has what "
+                        "landed, with `pushed: false`, and the claims stay until a push holds them", (EXIT_RETRY,),
+                        ("landed",)),
     "result_mismatch": Code("`done --result`: the result is for another item", fields=("result_id", "result_file")),
     "scaffold_failed": Code("`scaffold`: the package can't be loaded or scaffolded (not ready, or the target is in the "
                             "way)"),

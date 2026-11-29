@@ -210,11 +210,11 @@ def _nothing_reason(items: list[BacklogItem], ready: list[BacklogItem], waiting:
 
 
 def next_payload(pkg: Package, *, base: str | None = None, parallel: int | None = None,
-                 skip: set[str] | frozenset[str] = frozenset()) -> dict:
+                 skip: set[str] | frozenset[str] = frozenset(), seen: View | None = None) -> dict:
     """The next item that can start now, every ready item, and why the rest are waiting. Claimed items are never
     offered, and neither is an item that might overlap running work, so `its start` never refuses what `its next`
-    offers. `skip` counts as claimed too: items another machine just won."""
-    v = view(pkg, base)
+    offers. `skip` counts as claimed too: items another machine just won. `seen` is a view the caller read already."""
+    v = seen or view(pkg, base)
     items = v.items
     check_unique(items)
     claimed = set(v.claimed) | set(skip)

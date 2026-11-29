@@ -3,7 +3,9 @@
 Everything the lead would otherwise visit worktrees for: each claim with what its branch tip says (working,
 blocked and why, ready to land, conflicting or waiting), plain in-progress items, what can start next, claims to
 release, proposals waiting for `its renumber`, and drifted items. It also warns (`main_moved`) when the integration
-branch holds commits `its` doesn't trust (see `trust.py`), which `its land` would refuse. It changes nothing.
+branch holds commits `its` doesn't trust (see `trust.py`), which `its land` would refuse. It changes nothing in
+the repository; it keeps its caches (dry-run merges, what a review of a tip would judge) in the state folder.
+Every claim's tip is read in a few git processes (`tips.py`), so the cost hardly grows with the claims.
 
 Claims are grouped by what they need from the lead, most urgent first (`attention`): `needs_you` (blocked, a
 review requested changes or is required, conflicts, the last land of this very tip failed), `ready_to_land`,
@@ -18,10 +20,12 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import claims as cl
 from . import gate, gitx, ledger, trust
-from .backlog import load_proposals
+from .backlog import BACKLOG, load_proposals, parse_backlog, risk_of
+from .cache import Cache
 from .contract import SCHEMA, WorkError
 from .drift import drift
 from .package import Package
@@ -62,10 +66,10 @@ def _parse_time(value: str | None) -> datetime | None:
     return when
 
 
-def _last_land(pkg: Package, claim: dict) -> None:
+def _last_land(pkg: Package, claim: dict, runs: Path | None) -> None:
     """Add the claim's last land (`last_land`), and set `land_failed` when land already refused every branch tip it
     would try now: the claim branch's, or each adopted candidate's with commits."""
-    lands = [e for e in ledger.of(pkg, claim["id"]) if e.get("event") == "land"]
+    lands = [e for e in ledger.of(pkg, claim["id"], runs) if e.get("event") == "land"]
     claim["last_land"] = None
     if not lands:
         return
@@ -90,7 +94,7 @@ def _last_land(pkg: Package, claim: dict) -> None:
 def status_payload(pkg: Package, base: str | None = None) -> dict:
     v = view(pkg, base)
     counts = Counter(i.status or "missing" for i in v.items)
-    nxt = next_payload(pkg, base=base)
+    nxt = next_payload(pkg, base=base, seen=v)
     out: dict = {
         "schema": SCHEMA, "ok": True, "project": pkg.name or pkg.slug or pkg.root.name, "source": v.source,
         "branch": v.branch, "base": v.base, "behind": v.behind or None, "counts": dict(sorted(counts.items())),
@@ -103,16 +107,30 @@ def status_payload(pkg: Package, base: str | None = None) -> dict:
         "attention": {k: [] for k in ATTENTION},
     }
     if cl.in_git(pkg.root):
-        claims = claims_payload(pkg, base)["claims"]
+        claims = claims_payload(pkg, base, seen=v)["claims"]
+        runs = ledger.runs_dir(pkg)
+        policy = gate.Policy.of(gate.manifest_at(pkg, v.base) or {}, v.base) if v.base else None
+        reviewed = [c for c in claims if c["state"] in REVIEWED] if v.base else []
+        base_sha = cache = None
+        planned: dict = {}
+        if reviewed:
+            base_sha = cl.git(pkg.root, "rev-parse", "--verify", "--quiet", f"{v.base}^{{commit}}", check=False)
+            cache = Cache(pkg.root, "review", code=True)
+            planned = {i.id: i for i in parse_backlog(cl.read_at(pkg.root, v.base, pkg.path_of(BACKLOG)) or "")}
         for c in claims:  # what its land would say about the review of what it would merge
-            c["review"] = claim_review(pkg, c, v.base) if v.base and c["state"] in REVIEWED else None
+            c["review"] = None
+            if v.base and c["state"] in REVIEWED:
+                required = policy.require_review or risk_of(planned.get(c["id"])) == "high"
+                c["review"] = claim_review(pkg, c, v.base, base_sha=base_sha, cache=cache, required=required)
             if c["state"] == "ready_to_land" and c["review"] and c["review"]["current"] \
                     and c["review"]["outcome"] == "changes_requested":
                 c["state"] = "changes_requested"
             elif c["state"] == "ready_to_land" and c["review"] and c["review"]["required"] and not c["review"]["current"]:
                 c["state"] = "not_reviewed"
-            _last_land(pkg, c)
-        stale_days = gate.Policy.of(gate.manifest_at(pkg, v.base) or {}, v.base).stale_days if v.base else 3
+            _last_land(pkg, c, runs)
+        if cache is not None:
+            cache.save()
+        stale_days = policy.stale_days if policy is not None else 3
         now = datetime.now(timezone.utc)
         for c in claims:
             c["attention"] = _attention(c, stale_days, now)

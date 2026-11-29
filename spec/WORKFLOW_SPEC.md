@@ -13,13 +13,15 @@ sections are 16 to 18, and "section 17" means the same section wherever it is ci
 
 ## 16. JSON output
 
-`its backlog`, `next`, `show`, `start`, `done`, `claims`, `release`,
+`its new`, `import`, `scaffold`, `backlog`, `next`, `show`, `start`, `done`, `claims`, `release`,
 `renumber`, `land`, `propose`, `promote`, `block`, `unblock`, `drop`,
 `set-status`, `waive`, `review`, `hooks`, `drift`, `verify`, `status`, `stats`, `gate-audit`, `adopt`, `brief`,
 `gate`, `heldout`, `link` and `validate` take `--json`. Output is one
 JSON object on stdout, so agents never parse text or stderr, even when `its` hits a bug (`internal_error`) or the
-command line is wrong (`usage`, exit 2). The global `-C DIR` runs any command as if from `DIR`: it is put in front
-of the command's relative folder arguments.
+command line is wrong (`usage`, exit 2). With `--json` nothing asks a question: `scaffold --force` replaces a
+folder only with `--yes`, and is otherwise the `aborted` error. The global `-C DIR` runs any command as if it were
+started in `DIR`, like `git -C`: every relative path on the command line, and every command `its` runs, starts
+there. A `DIR` that doesn't exist is a usage error.
 
 Output on a pipe or a file is UTF-8 whatever the locale (cp1252 on most Windows machines). Files `its` writes are
 UTF-8 with LF line endings on every platform. A backlog field edit, such as a status change, and `its link` keep
@@ -27,6 +29,16 @@ the file's own line endings.
 
 - Every object has `"schema": 1` and `"ok"`. A new field is not a schema
   change; removing or renaming one is.
+- **One meaning of `ok`** (phase 18, decision 8b). `ok` is `true` exactly when the exit code is 0. Whenever the
+  exit isn't 0, `ok` is `false` and `error` says why, with a code from the table below, so a dispatcher needs one
+  rule. A command that ran but didn't do what was asked keeps its whole payload and adds the error: `next` with
+  nothing to start is `nothing_ready` beside `reason` and the rest of its payload, `gate` that fails or refuses
+  is `check_failed`, `conflict`, `no_item`, `item_closed`, `no_touches` or the refusal's code, beside its
+  findings, `land` that lands nothing is `nothing_ready`, and one that couldn't land everything is `not_landed`,
+  `land --push` whose push failed is `push_failed` (exit 11) beside `landed` and `pushed: false`, `validate` is
+  `invalid` (or `uncovered` with `--trace`), `drift --check` is `drifted`, `review --reply` that didn't pass is
+  `review_not_passed`, and `scaffold` that wasn't confirmed is `aborted`. A non-zero exit without an `error` would
+  be a bug in `its`, and comes out as `internal_error`.
 - A backlog item is `{id, title, status, milestone, satisfies, depends_on,
   done_when, verify, touches, placeholder, ready, blocked_by, file, line}`.
 - `next`: `{source, item, ready (with --all), in_progress, claimed, waiting:
@@ -104,7 +116,21 @@ the file's own line endings.
   a claim; `drift` is `null` outside git or when it can't be computed.
   `warnings` is `[{kind, message, ...}]`: `main_moved` (with `commits`) when
   the integration branch has commits nothing vouches for, which `its land`
-  would refuse (section 17), and `wip_limit`, as in `next`. `release`: `{id, released, deleted_branches,
+  would refuse (section 17), and `wip_limit`, as in `next`.
+  `status` reads every claim's tip in a few git processes, whatever the number of claims: one `for-each-ref` for
+  the tips, one `log` for the commits and files each has of its own, one `cat-file` for the backlog at every tip,
+  and one `merge-tree --stdin` for the dry-run merges (git 2.40 or later; older git merges one pair at a time). A
+  claim is merged against the integration branch, and against another claim only when their own commits change a
+  file in common. The merges and what a review of a tip would judge are cached in the state folder by commit id,
+  so each is worked out once (phase 18: 40 claims in under 0.5 s and under 100 git processes, guarded by a test).
+  `status --watch [--interval SECONDS] [--notify CMD]` keeps the inbox current: every `interval` seconds (default
+  2) it takes a cheap fingerprint of what status reads (the refs, the backlog, package.yaml, proposals and the
+  state folder), and reads and shows the status again only when that changes, and at least once a minute. With
+  `--json` each reading is one line of JSON (a reading that fails is its error object, and the watch goes on);
+  with `--fetch` it fetches at most once a minute. `--notify CMD` runs CMD through the shell each time a claim
+  enters `needs_you` or `ready_to_land` after the first reading, with `ITS_ID`, `ITS_ATTENTION`, `ITS_STATE` and
+  `ITS_MESSAGE` in its environment; a failing command is reported on stderr and the watch goes on. `--notify`
+  without `--watch` is a usage error. It runs until interrupted, and exits 0. `release`: `{id, released, deleted_branches,
   removed_worktree, deleted_remote_branches, remote_branches}`. `link`: `{check,
   changed}`; `link --check` with changes is the `link_outdated` error. `renumber`: `{dry_run, renumbered:
   [{from, to}], files, proposals_moved}`.
@@ -191,7 +217,8 @@ the file's own line endings.
   `reproduced` and, when it didn't, `downgraded_from`; `current` says whether
   the content is still what the prompt showed, and `recorded` whether the
   verdict was saved for `its land`. `stats` adds `reviews` (verdicts by
-  outcome). `hooks`: `{command,
+  outcome). `review --schema --json` is `{reply_schema}`; without `--json` it prints the bare schema, to hand to
+  a reviewer. `hooks`: `{command,
   written, unchanged}`.
 - A gate finding is `{kind, message, ...}`, where `kind` is `verify_changed`,
   `test_deleted`, `assertions_removed` or `skip_added` (test changes), or
@@ -276,6 +303,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 <!-- contract:errors -->
 | Code | Exit | Meaning | Also has |
 | ---- | ---- | ------- | -------- |
+| `aborted` | 1 | `scaffold --force`: replacing the folder wasn't confirmed, so nothing changed |  |
 | `already_done` | 1 | `done`: the item is already done |  |
 | `already_started` | 1 | `start`: the item is already in progress |  |
 | `audit_missed` | 10 | `gate-audit`: the gate missed a seeded cheat, or only warned about one (unless `--allow-warn`) | `missed`, `warned` |
@@ -291,12 +319,14 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `base_untrusted` | 7 | `land`: the integration branch has commits that `its` didn't record and that aren't on the remote; a person looks, then `land --accept-base` trusts them | `integration_branch`, `commits` |
 | `behind_remote` | 1 | `start` on the integration branch: it is behind its remote copy, so its backlog is stale; pull first | `branch`, `base`, `behind` |
 | `blocked` | 4 | `start`: a dependency isn't done | `blocked_by` |
-| `check_failed` | 5 | `done`: a check failed | `checks` |
+| `check_failed` | 5 | `done`, `gate`: a check failed | `checks` |
 | `claim_branch` | 1 | `adopt`: the branch is an `its` claim branch already, which `its land` takes as it is | `branch` |
 | `claimed` | 1 | `start`, `adopt`: another branch holds the item's claim | `claim` |
+| `conflict` | 7 | `gate`: the branch conflicts with its base, so there is no merge to check |  |
 | `dependency_changes` | 12 | `done`, `gate`: the done gate refused the branch's dependency changes (`dependency_added` enforced); the lead waives them with `its waive <ID> --dependencies` | `findings`, `warnings` |
 | `dirty` | 1 | `land`, `waive`: uncommitted or staged changes are in the way |  |
 | `diverged` | 1 | `land --fetch`: the integration branch and its remote copy have diverged |  |
+| `drifted` | 8 | `drift --check`: a done item's files changed after it was verified, or it was never verified | `drifted`, `unverified` |
 | `duplicate_id` | 1 | an ID is defined more than once in the backlog | `ids` |
 | `exists` | 1 | `propose`: that proposal exists already |  |
 | `fetch_failed` | 11 | `--fetch`: fetching the remote failed | `remote` |
@@ -307,6 +337,8 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `import_failed` | 1 | `import`: the export can't be read, or conflicts with files in the package |  |
 | `incomplete` | 1 | `promote`: the item has no Done when or Touches; `start`: it has no Touches, which `gate.checks.no_touches: enforce` requires | `missing` |
 | `internal_error` | 1 | a bug in `its`; the message says what to report | `version` |
+| `invalid` | 1 | `validate`, `import`: the package has errors | `errors` |
+| `item_closed` | 12 | `gate`: the item is done or dropped on the base, so no branch can be for it |  |
 | `launch_settings_changed` | 12 | `done --result`: the headless launch files were changed during the run, so it may have had no Stop hook or sandbox; nothing was marked | `files`, `result_file` |
 | `link_outdated` | 8 | `link --check`: generated links, the index or the commands blocks are out of date | `changed` |
 | `locked` | 11 | another `its` command holds the package lock |  |
@@ -314,20 +346,23 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `no_branch` | 1 | `adopt`, `gate`, `review --branch`: there is no such branch or pull request, here or on the remote | `branch` |
 | `no_changes` | 12 | `done`: the branch changes nothing outside the planning folder, so nothing shows the item was implemented | `findings`, `warnings` |
 | `no_fork_point` | 12 | `done` on the integration branch: no start was recorded for the item, so the gate can't tell which commits are its work; `its start <ID> --force` records one |  |
+| `no_item` | 12 | `gate --require-item`: the branch names no backlog item |  |
 | `no_package` | 1 | no planning package was found |  |
 | `no_reason` | 1 | `block`, `waive`: `--reason` is missing |  |
 | `no_result` | 1 | `done --result`: the agent's run ended without a result; nothing was marked | `result_file` |
 | `no_status` | 1 | `done`: the item has no Status field |  |
+| `no_touches` | 12 | `gate`: the item has no Touches on the base, so the gate can't tell what the branch may change |  |
 | `no_waiver_group` | 1 | `waive`: name what is waived (`--test-changes`, `--outside-touches`, `--dependencies`) |  |
 | `not_empty` | 1 | `new`: the folder exists and isn't empty |  |
 | `not_found` | 1 | no such ID, or a file `its` was given can't be read | `mentioned_in` |
 | `not_git` | 1 | the command needs a git repository |  |
 | `not_integration_branch` | 1 | `land`, `renumber`: run it on the integration branch | `branch`, `integration_branch` |
+| `not_landed` | 7 | `land`: a branch ready to land didn't (`skipped` names them, and the payload says why) | `skipped` |
 | `not_on_base` | 1 | `waive`, `heldout`: run it in the main checkout, on the integration branch | `branch`, `integration_branch` |
 | `not_placeholder` | 1 | `renumber`: the ID is permanent already |  |
 | `not_utf8` | 1 | `link`: a planning file isn't valid UTF-8 text |  |
 | `not_verified` | 5 | `verify --drifted`, `verify --all`: some items failed their checks again; the rest were re-verified | `failed` |
-| `nothing_ready` | 3, 9 | `start --next`: nothing can start, and `reason` says why; exit 9 when every item is done | `reason` |
+| `nothing_ready` | 3, 9 | `next`, `start --next`: nothing can start, and `reason` says why; exit 9 when every item is done. `land`: nothing was ready to land | `reason` |
 | `nothing_to_adopt` | 1 | `adopt`: the branch has no commits the integration branch lacks | `branch` |
 | `nothing_to_retry` | 1 | `brief --retry`: the item has no failed attempt since it was started or adopted |  |
 | `nothing_to_review` | 1 | `review`: the branch only changes the backlog |  |
@@ -335,13 +370,15 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `outside_touches` | 12 | `done`, `gate`: the done gate refused the branch's scope changes (files outside Touches, or Touches changed); the lead waives them with `its waive <ID> --outside-touches` | `findings`, `warnings` |
 | `overlap` | 6 | `start`: the item may change the same files as one already running | `overlaps`, `touches_listed`, `overlapping_touches` |
 | `placeholder` | 1 | the item has a placeholder ID; `its promote` gives it a permanent one |  |
-| `push_failed` | 11 | `land --push`: the branches landed locally, but the push failed | `landed`, `skipped` |
+| `push_failed` | 11 | `land --push`: the branches landed locally, but the push failed; the payload has what landed, with `pushed: false`, and the claims stay until a push holds them | `landed` |
 | `repo_config_changed` | 7 | `land`: the repository's git config names programs or remotes that changed since `its` recorded it; a person looks, then `land --accept-base` records them | `keys` |
 | `result_mismatch` | 1 | `done --result`: the result is for another item | `result_id`, `result_file` |
+| `review_not_passed` | 5 | `review --reply`: the review didn't pass (changes requested, or inconclusive) | `outcome` |
 | `scaffold_failed` | 1 | `scaffold`: the package can't be loaded or scaffolded (not ready, or the target is in the way) |  |
 | `status_changed` | 1 | `done`: the item's status changed while its checks ran (a `block`, say), and that change is kept | `status`, `was` |
 | `test_changes` | 12 | `done`, `gate`: the done gate refused the branch's test changes (tests, test config, or how the item is verified); the lead waives them with `its waive <ID> --test-changes` | `findings`, `warnings` |
 | `too_many_candidates` | 1 | `adopt`: the item has `gate.max_candidates` candidate branches already | `candidates`, `max_candidates` |
+| `uncovered` | 1 | `validate --trace`: a Must acceptance criterion has no test that names it | `uncovered` |
 | `usage` | 2 | the command line is wrong |  |
 | `use_done` | 1 | `set-status`: an item becomes done only through `its done` or `its land`, which run the gate |  |
 | `use_waive` | 1 | an `--allow-*` flag, which is gone: the lead waives with `its waive` | `flag` |
@@ -481,7 +518,10 @@ or Codex in each; it never launches an agent itself.
   running any check `its done` compares the branch with what the item allows.
   The diff runs from the fork point to the working tree (uncommitted and
   untracked files included) and covers the whole repository, not only the
-  package. On a claim branch the fork point is the merge base with the
+  package. A file moved with a plain `mv` and not yet staged, which git sees
+  as a deletion and an untracked file, is read as the move when the untracked
+  file holds exactly what the deleted one did (round 4's R1), and a test only
+  moved, its content unchanged, is neither a deleted test nor a new one. On a claim branch the fork point is the merge base with the
   integration branch recorded when the claim was made. On the integration
   branch itself (a plain `its start`), it is the commit recorded at start,
   outside the working tree, so committed work is still checked.
@@ -510,7 +550,9 @@ or Codex in each; it never launches an agent itself.
     before it trusts those rules (the trust boundary, below).
   - The plan is diffed item by item. A branch may change its own item's
     Status, Verified, Blocked and Override fields and add proposals. Changing
-    its Verify (`verify_changed`) or Touches (`touches_changed`), any other
+    its Verify (`verify_changed`) or Touches (`touches_changed`; the entries
+    are compared as a set, so reordering them, a leading `./` or a folder's
+    trailing `/` isn't a change), any other
     field of its item (`item_changed`), any other item (`other_item_changed`)
     or another planning doc is refused; another planning doc counts as
     outside Touches, whether the item has Touches or not, unless its Touches
@@ -916,6 +958,9 @@ or Codex in each; it never launches an agent itself.
   done, answers `{"decision": "block", "reason": ...}`. The reason carries the
   first failing check's output once, not once per check. It never blocks
   twice in a row, or when no item is being worked on or the item is blocked.
+  It reads the hook's JSON from stdin for at most 5 seconds, so an agent that
+  leaves the pipe open can't hang it: what didn't arrive in time lets the agent
+  stop.
   A hooks file whose `hooks` or `hooks.Stop` has the wrong shape is refused
   (`bad_hooks_file`) and left as it was.
 - **Landing.** A clean merge of two branches can still break the build, so
@@ -1192,12 +1237,21 @@ or Codex in each; it never launches an agent itself.
   links the start or adopt of an item to its results, done and land; a new
   start or a claiming adopt begins a new run, and attempts count within it.
   `its stats` reads it: `{items: [{id, attempts, passed, failed, blocked,
-  landed, cost_usd, first_try, touches, agents, agent, started_by, runs}],
+  landed, cost_usd, first_try, touches, agents, agent, started_by, runs, candidates_tried, landed_by,
+  lead_time_h, wait_h, review_wait_h, reopened, reverted}],
   records, attempted, first_try, first_try_rate, first_try_interval,
   comparable_from, refusals, land, reviews, cost_usd, cost_p90_usd, by_size,
-  by_agent, ledger}`. An item's `agent` is the one recorded with its first
-  attempt, else the one that started or adopted it, so a lead's `its start` and a Claude session on the
-  same item count once, as Claude's. Each rate in `by_size` and `by_agent`
+  by_agent, flow, ledger}`. An item's `agent` is the agent whose adopted candidate landed (`landed_by`), else the
+  one recorded with its first attempt, else the one that started or adopted it, so a lead's `its start` and a
+  Claude session on the same item count once, as Claude's. Each candidate of an adopted item is its own agent's
+  attempt: `by_agent` counts each candidate agent's first land (`candidates_tried` says how many agents tried),
+  and an adopted item is sized from its Touches when it was adopted, not "size unknown" (round 5's B14). `flow`
+  measures how work moved, from the run that landed: `lead_time_h` (start or adopt to land), `wait_h` (from when
+  the lead had it, its passing `done` or the adopt of the candidate that landed, to land) and `review_wait_h` (from
+  then to its first review), each `{items, median, p90}` or `null`; `reopened` lists landed items started again,
+  and `reverted` those whose land a commit on the integration branch reverts (`Revert "Land T-1.2: ..."`, as `git
+  revert` writes it; a revert of the revert puts it back). A bare result object names no agent: only the `claude -p`
+  envelope does (round 5's C4). Each rate in `by_size` and `by_agent`
   has a 95% Wilson `interval`, and `comparable` is false below 20 attempts
   (`comparable_from`): too few to rank agents or sizes by. A `done --check`
   (and so the Stop hook) is recorded but isn't an attempt. What goes back

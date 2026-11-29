@@ -50,6 +50,7 @@ from .checks import Settings
 from .ids import META_FILES, line_fields
 from .package import Package
 from .touches import covered
+from .touches import same as same_touches
 
 TEST_KINDS = ("test_deleted", "assertions_removed", "skip_added", "verify_changed", "policy_changed",
               "item_changed", "other_item_changed", "agent_config_changed", "assertions_weakened", "test_disabled",
@@ -345,9 +346,44 @@ def changed_files(pkg: Package, merge_base: str, head: str | None) -> list[Chang
     if head is None:
         for path in _nul(run_git(top, "ls-files", "-z", "--others", "--exclude-standard")):
             out.append(Change("A", _local(prefix, path), untracked=True, git_path=path))
+        out = _pair_moves(top, merge_base, out)
         for path in hidden_test_config(top):
             out.append(Change("A", _local(prefix, path), untracked=True, hidden=True, git_path=path))
     return out
+
+
+def _pair_moves(top: Path, merge_base: str, changes: list[Change]) -> list[Change]:
+    """A file moved with a plain `mv`, not staged, is to git a deletion and an untracked file. Read it as the move
+    it is (round 4's R1: a moved test isn't a deleted one) when the untracked file holds exactly what the deleted one
+    held, at the fork point or at HEAD. A move with edits, which git's own rename detection would pair, stays a
+    deletion and a new file until it is staged."""
+    deleted = [c for c in changes if c.status == "D"]
+    added = [c for c in changes if c.untracked and c.status == "A" and "\n" not in c.git_path]
+    if not deleted or not added:
+        return changes
+    asked = [(c, f"{ref}:{c.git_path}") for ref in (merge_base, "HEAD") for c in deleted if "\n" not in c.git_path]
+    found = run_git(top, "cat-file", "--batch-check=%(objectname) %(objecttype)",
+                    input_text="".join(f"{spec}\n" for _, spec in asked), check=False).splitlines()
+    held: dict[str, list[Change]] = {}  # blob id: the deleted files that held it
+    for (change, _), line in zip(asked, found, strict=False):
+        blob, _, kind = line.partition(" ")
+        if kind == "blob":
+            held.setdefault(blob, []).append(change)
+    blobs = run_git(top, "hash-object", "--stdin-paths", input_text="".join(f"{c.git_path}\n" for c in added),
+                    check=False).split()
+    if len(blobs) != len(added):
+        return changes  # a file went away while it was read: leave the listing as git gave it
+    paired: set[int] = set()
+    replaced: dict[int, Change | None] = {}  # a deletion's id: the move; the untracked file's: None (folded in)
+    for change, blob in zip(added, blobs, strict=True):
+        old = next((c for c in held.get(blob, []) if id(c) not in paired), None)
+        if old is None:
+            continue
+        paired.add(id(old))
+        replaced[id(old)] = Change("R", change.path, old.path, untracked=True, git_path=change.git_path,
+                                   git_old_path=old.git_path)
+        replaced[id(change)] = None
+    return [r for r in (replaced.get(id(c), c) for c in changes) if r is not None]
 
 
 # Test configuration a runner reads whether or not git ignores it, by name (`tamper.TEST_CONFIG_FILES`).
@@ -380,6 +416,12 @@ def _before(pkg: Package, merge_base: str, change: Change) -> str | None:
 
 
 content_digest = cl.content_digest  # a file's text as `after_content` reads it, for the setup record
+
+
+def moved_as_is(pkg: Package, merge_base: str, head: str | None, change: Change) -> bool:
+    """Whether a change only moves a file, its content as it was at the fork point: a moved test isn't a new or
+    changed one (round 4's R1)."""
+    return change.status == "R" and _before(pkg, merge_base, change) == after_content(pkg, head, change)
 
 
 def after_content(pkg: Package, head: str | None, change: Change) -> str | None:
@@ -451,7 +493,7 @@ def _plan_findings(pkg: Package, ident: str, texts: dict[str, str | None], resul
                 "message": f"the branch changed {ident}'s Verify from {(plan or was).verify or '(none)'!r} to "
                            f"{me.verify or '(none)'!r}; change acceptance tests on {result.base} first",
                 "planned": (plan or was).verify, "branch": me.verify})
-        if me.touches != was.touches and (plan is None or me.touches != plan.touches):
+        if not same_touches(me.touches, was.touches) and (plan is None or not same_touches(me.touches, plan.touches)):
             result.add({
                 "kind": "touches_changed", "file": rel,
                 "message": f"the branch changed {ident}'s Touches; change the plan on {result.base} first",

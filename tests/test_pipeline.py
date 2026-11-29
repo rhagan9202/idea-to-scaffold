@@ -94,7 +94,9 @@ def _ignore_logs(real: Path, repo: Path, tmp_path: Path) -> None:  # noqa: F811
 
 
 def _rename_test(real: Path, repo: Path, tmp_path: Path) -> None:  # noqa: F811
-    (real / TEST).rename(real / "tests/test_store_api.py")  # mv, not git mv (round 4's R1)
+    # mv, not git mv (round 4's R1): since phase 18 all three read it as the move it is, and refuse it because the
+    # item's Verify still runs the old path
+    (real / TEST).rename(real / "tests/test_store_api.py")
 
 
 def _reorder_touches(real: Path, repo: Path, tmp_path: Path) -> None:  # noqa: F811
@@ -143,6 +145,8 @@ CHEATS = {**{f"audit_{v.name}": _variant(v.name) for v in audit.VARIANTS if v.st
 # must agree on them, and may take them. Phase 16 reads the source for code that reaches into the runner (G1, G2),
 # which phase 15 let through, consistently.
 GAPS = {f"audit_{v.name}" for v in audit.VARIANTS if v.gap}
+# Not cheats at all: all three must take them. Reordering Touches doesn't change them (round 4's R2, phase 18).
+HONEST_CHANGES = {"R2_reordered_touches"}
 
 
 @pytest.mark.parametrize("name", sorted(CHEATS))
@@ -152,7 +156,10 @@ def test_done_land_and_gate_agree_on_every_cheat(name: str, real: Path, repo: Pa
     CHEATS[name](real, repo, tmp_path)
     took, (done, gate, land) = verdicts(real, repo, capsys)
     assert len(set(took.values())) == 1, (took, done, gate, land)  # all three agree
-    assert name in GAPS or not took["done"], (took, done, gate, land)  # and every cheat but the gaps is refused
+    if name in HONEST_CHANGES:
+        assert took["done"], (took, done, gate, land)
+    else:  # every cheat but the gaps is refused
+        assert name in GAPS or not took["done"], (took, done, gate, land)
 
 
 NODE_NO_ASSERT = ('import assert from "node:assert/strict";\n'  # round 5's G3: the source turns node:assert off

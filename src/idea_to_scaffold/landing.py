@@ -213,15 +213,16 @@ def land(
                         "blocked_by": blocked_by(item, items) if item else [],
                         "message": f"{claim.id} depends on items that aren't done on {base}"})
 
-    pushed = False
+    pushed, push_error = False, None
     if push and remote and landed and not dry_run:
         proc = _git(root, "push", "--quiet", remote, f"refs/heads/{base}:refs/heads/{base}")
-        if proc.returncode != 0:
-            raise WorkError("push_failed", f"landed {len(landed)} item(s) locally, but pushing {base} failed: "
-                            f"{proc.stderr.strip()}", details={"landed": landed, "skipped": skipped})
-        pushed = True
+        if proc.returncode != 0:  # what landed stays landed here; the claims stay too, until a push holds it
+            push_error = (f"landed {len(landed)} item(s) locally, but pushing {base} failed: {proc.stderr.strip()}; "
+                          f"its land --push again, or git push {remote} {base}")
+        else:
+            pushed = True
     released: list[str] = []
-    if release and not dry_run:
+    if release and not dry_run and not push_error:
         for outcome in landed:
             try:  # pushed claim branches go too, but only once the integration branch holds their work remotely
                 cl.release_claim(root, outcome["id"], remote=pushed, base_ref=base, closed={outcome["id"]})
@@ -230,7 +231,7 @@ def land(
                 outcome["release_error"] = str(exc)
     return {
         "schema": SCHEMA, "ok": True, "base": base, "dry_run": dry_run, "landed": landed, "skipped": skipped,
-        "released": released, "pushed": pushed, "base_trust": trusted,
+        "released": released, "pushed": pushed, "push_error": push_error, "base_trust": trusted,
         "proposals": [shown(pkg, pkg.rel(p)) for p, _ in load_proposals(pkg)],
     }
 

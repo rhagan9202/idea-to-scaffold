@@ -48,6 +48,7 @@ from .ids import TASK_PATTERN  # noqa: F401 - the CLI tells an item from a folde
 from .importer import ImportConflict
 from .importer import import_export as import_files
 from .landing import land as land_claims
+from .ledger import reverted_items
 from .ledger import stats as ledger_stats
 from .linker import link_package
 from .mirror import write_backlog_json
@@ -75,6 +76,7 @@ from .trace import trace as trace_of
 from .validate import validate as validate_package
 from .view import (
     backlog_payload,
+    base_ref,
     fetch,
     integration_branch,
     next_payload,
@@ -84,6 +86,7 @@ from .view import (
     show_payload,
     shown,
 )
+from .watch import watch as watch_status
 
 OnCheck = Callable[[Any], None]
 
@@ -96,6 +99,20 @@ class Outcome:
     payload: dict
     code: int = EXIT_OK
     extra: dict = field(default_factory=dict)
+
+
+# `its gate`'s reasons that aren't refusals (gate.REFUSALS, which are error codes already), as error codes
+GATE_ERRORS = {"check_failed": "check_failed", "conflict": "conflict", "no_item": "no_item",
+               "item_done": "item_closed", "item_dropped": "item_closed", "no_touches": "no_touches"}
+
+
+def failed(payload: dict, code: str, message: str, exit_code: int | None = None, **details: Any) -> Outcome:
+    """A command that ran but didn't do what was asked: its payload as it is, with `ok: false` and the `error` that
+    says why (section 16: `ok` is false whenever the exit code isn't 0)."""
+    err = WorkError(code, message, details=details)
+    if exit_code is not None:
+        err.exit_code = exit_code
+    return Outcome({**payload, "ok": False, **err.to_dict()}, err.exit_code)
 
 
 def _service(fn):
@@ -220,7 +237,11 @@ def import_export(export: str | Path, into: str | Path, *, seed: bool = True, ov
         checked = validate(into)
     except WorkError as err:  # what was imported stays reported
         return Outcome({**payload, "ok": False, **err.to_dict()}, err.exit_code)
-    return Outcome({**payload, "validation": checked.payload}, checked.code, checked.extra)
+    validation = {k: v for k, v in checked.payload.items() if k not in ("schema", "ok", "error")}
+    out = {**payload, "validation": validation}
+    if checked.code:
+        out.update(ok=False, error=checked.payload["error"])
+    return Outcome(out, checked.code, checked.extra)
 
 
 @_service
@@ -235,8 +256,15 @@ def validate(where: str | Path, *, trace: bool = False, sizing: bool = False) ->
         payload["trace"] = traced
     if sized is not None:
         payload["sizing"] = sized
-    code = EXIT_OK if report.valid and not (traced and traced["uncovered"]) else EXIT_ERROR
-    return Outcome(payload, code, {"repo_layout": pkg.repo_layout})
+    extra = {"repo_layout": pkg.repo_layout}
+    if not report.valid:
+        return Outcome(failed(payload, "invalid", f"the package has {len(report.errors)} error(s): "
+                              + report.errors[0], errors=report.errors).payload, EXIT_ERROR, extra)
+    if traced and traced["uncovered"]:
+        return Outcome(failed(payload, "uncovered", f"{len(traced['uncovered'])} requirement(s) no item covers: "
+                              + ", ".join(f"{u['id']} {u['ac']}" for u in traced["uncovered"]),
+                              uncovered=traced["uncovered"]).payload, EXIT_ERROR, extra)
+    return Outcome(payload, EXIT_OK, extra)
 
 
 @_service
@@ -307,7 +335,8 @@ def scaffold(package_dir: str | Path, out: str | Path, *, force: bool = False, g
         if target.exists() and any(target.iterdir()):
             count = sum(1 for p in target.rglob("*") if p.is_file())
             if confirm is not None and not confirm(target, count):
-                return Outcome({"schema": SCHEMA, "ok": False, "aborted": True, "path": str(target)}, EXIT_ERROR)
+                return failed({"schema": SCHEMA, "aborted": True, "path": str(target)}, "aborted",
+                              f"{target} was left as it is: replacing it wasn't confirmed")
     try:
         result = scaffold_repo(Path(package_dir), Path(out), force=force, git=git, github=github,
                                allow_unready=allow_unready, hooks=hooks)
@@ -345,8 +374,11 @@ def next_item(where: str | Path, *, base: str | None = None, parallel: int | Non
     if not every:
         payload.pop("ready")
     found = payload["parallel"] if parallel is not None else payload["item"]
-    nothing = EXIT_COMPLETE if payload["reason"] == "complete" else EXIT_NOTHING_READY
-    return Outcome(payload, EXIT_OK if found else nothing)
+    if found:
+        return Outcome(payload)
+    why = payload["reason"] or "overlap"
+    return failed(payload, "nothing_ready", f"nothing can start now ({why})",
+                  EXIT_COMPLETE if why == "complete" else EXIT_NOTHING_READY, reason=why)
 
 
 @_service
@@ -403,8 +435,20 @@ def set_status(where: str | Path, ident: str, status: str, *, reason: str | None
 # --- lead -----------------------------------------------------------------------------------------------------------
 
 @_service
-def status(where: str | Path, *, base: str | None = None, fetch_first: bool = False) -> Outcome:
+def status(where: str | Path, *, base: str | None = None, fetch_first: bool = False,
+           watch: dict | None = None) -> Outcome:
+    """The lead's inbox. With `watch` (`show`, a function that prints a payload, and optionally `interval` and
+    `notify`), keep it current until interrupted (`watch.py`): a reading that fails (a backlog half-way through an
+    edit) is shown as its error, and the watch goes on."""
     pkg = package(where)
+    if watch is not None:
+        def read(fetch_now: bool) -> dict:
+            try:
+                return status(where, base=base, fetch_first=fetch_now).payload
+            except WorkError as err:
+                return err.to_dict()
+        return Outcome({}, watch_status(pkg, read, watch["show"], interval=watch.get("interval", 2.0),
+                                        fetch=fetch_first, notify_command=watch.get("notify")))
     if fetch_first:
         fetch(pkg, base)
     payload = status_payload(pkg, base=base)
@@ -444,7 +488,13 @@ def gate(where: str | Path, ref: str | None = None, *, base: str | None = None, 
     """The done gate on a branch, for CI. Exit 0 if it passes, 5 if a check fails, 12 if the gate refuses it."""
     payload = gate_ref(package(where), ref or "HEAD", base=base, ident=ident, require_item=require_item, verify=verify,
                        show_held_out=show_held_out, on_check=on_check)
-    return Outcome(payload, gate_exit(payload))
+    code = gate_exit(payload)
+    if not code:
+        return Outcome(payload)
+    kind = GATE_ERRORS.get(payload["reason"], payload["reason"])  # a refusal is its own code
+    return failed(payload, kind, payload["message"], code,
+                  **({"id": payload["id"]} if payload.get("id") else {}),
+                  **({"findings": payload["findings"], "warnings": payload["warnings"]} if payload["findings"] else {}))
 
 
 @_service
@@ -454,14 +504,18 @@ def land(where: str | Path, ids: list[str] | None = None, *, allow_test_changes:
     pkg = package(where)
     _no_allow_flags(allow_test_changes, allow_outside_touches)
     payload = land_claims(pkg, ids or None, **options)
+    if payload.get("push_error"):  # landed here, but not on the remote: run it again, or push by hand
+        return failed(payload, "push_failed", payload["push_error"], landed=[o["id"] for o in payload["landed"]])
     stuck = [s for s in payload["skipped"] if s["reason"] not in ("waiting", "dry_run")]
     if not payload["landed"] and not stuck and not any(s["reason"] == "dry_run" for s in payload["skipped"]):
-        code = EXIT_NOTHING_READY  # nothing was ready, or only items still waiting on dependencies
-    elif stuck:
-        code = EXIT_NOT_LANDED
-    else:
-        code = EXIT_OK
-    return Outcome(payload, code)
+        # nothing was ready, or only items still waiting on dependencies
+        return failed(payload, "nothing_ready", "nothing was ready to land", EXIT_NOTHING_READY,
+                      reason="waiting" if payload["skipped"] else "nothing_done")
+    if stuck:
+        return failed(payload, "not_landed", f"{len(stuck)} item(s) didn't land: "
+                      + "; ".join(f"{s['id']} ({s['reason']})" for s in stuck), EXIT_NOT_LANDED,
+                      skipped=[s["id"] for s in stuck])
+    return Outcome(payload)
 
 
 @_service
@@ -484,8 +538,8 @@ def waive(where: str | Path, ident: str, groups: list[str], reason: str) -> Outc
 
 
 def review_schema() -> Outcome:
-    """The JSON schema a reviewer's reply follows."""
-    return Outcome(REPLY_SCHEMA)
+    """The JSON schema a reviewer's reply follows, as `reply_schema`."""
+    return Outcome({"schema": SCHEMA, "ok": True, "reply_schema": REPLY_SCHEMA})
 
 
 @_service
@@ -506,7 +560,11 @@ def review_reply(where: str | Path, ident: str | None, reply: str, *, read_stdin
         payload = judge(pkg, ident, text, min_severity=min_severity, base=base, branch=branch, run_evidence=evidence)
     except OSError as exc:
         raise WorkError("not_found", f"can't read {reply}: {exc}") from exc
-    return Outcome(payload, EXIT_OK if payload["passed"] else EXIT_CHECK_FAILED)
+    if payload["passed"]:
+        return Outcome(payload)
+    return failed(payload, "review_not_passed", f"the review of {payload.get('id')} didn't pass: "
+                  + str(payload.get("outcome") or "not approved").replace("_", " "), EXIT_CHECK_FAILED,
+                  id=payload.get("id"), outcome=payload.get("outcome"))
 
 
 # --- maintain -------------------------------------------------------------------------------------------------------
@@ -516,7 +574,13 @@ def drift(where: str | Path, *, check: bool = False) -> Outcome:
     """Done items whose files changed after they were verified. With `check`, exit 8 if any did, or if a done item
     was never verified."""
     payload = drift_payload(package(where))
-    return Outcome(payload, EXIT_DRIFT if check and (payload["drifted"] or payload["unverified"]) else EXIT_OK)
+    if not (check and (payload["drifted"] or payload["unverified"])):
+        return Outcome(payload)
+    drifted, unverified = [d["id"] for d in payload["drifted"]], payload["unverified"]
+    parts = ([f"changed since verified: {', '.join(drifted)}"] if drifted else []) + (
+        [f"never verified: {', '.join(unverified)}"] if unverified else [])
+    return failed(payload, "drifted", "done items are out of date (" + "; ".join(parts) + "); its verify --drifted "
+                  "re-runs their checks", EXIT_DRIFT, drifted=drifted, unverified=unverified)
 
 
 @_service
@@ -550,7 +614,9 @@ def verify(where: str | Path, ident: str | None = None, *, drifted: bool = False
 
 @_service
 def stats(where: str | Path) -> Outcome:
-    return Outcome({"schema": SCHEMA, "ok": True, **ledger_stats(package(where))})
+    pkg = package(where)
+    reverted = reverted_items(pkg, base_ref(pkg)) if cl.in_git(pkg.root) else set()
+    return Outcome({"schema": SCHEMA, "ok": True, **ledger_stats(pkg, reverted)})
 
 
 @_service

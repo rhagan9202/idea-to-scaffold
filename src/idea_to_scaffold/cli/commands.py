@@ -6,14 +6,18 @@ apart is parsing.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import sys
+import threading
+import time
 from argparse import Namespace
 from collections.abc import Callable
 from pathlib import Path
 
-from .. import service
+from .. import __version__, service
 from ..contract import WorkError
 from ..terminal import is_terminal
 from . import render
@@ -32,6 +36,9 @@ def _run(args: Namespace, call: Callable[[], service.Outcome], text: Callable[[s
         if explain is not None and not as_json and explain(err, args):
             return err.exit_code
         raise
+    if out.code and out.payload.get("ok") is not False and "schema" in out.payload:  # section 16: one rule for ok
+        out.payload.update(ok=False, error={"code": "internal_error", "message": f"exit {out.code} without an error "
+                                            "in the JSON, which is a bug in its", "version": __version__})
     if as_json:
         render.emit(out.payload)
     else:
@@ -102,13 +109,16 @@ def cmd_renumber(args: Namespace) -> int:
                                                commit=args.commit), render.renumber)
 
 
-def _confirm_delete(assume_yes: bool) -> Callable[[Path, int], bool]:
+def _confirm_delete(assume_yes: bool, as_json: bool = False) -> Callable[[Path, int], bool]:
+    """Ask before `--force` deletes the target folder: never with --json (its output is the payload) or without a
+    terminal, where only --yes says yes."""
     def confirm(target: Path, count: int) -> bool:
         if assume_yes:
             return True
-        if not is_terminal(0):
-            print(f"error: --force would delete {target} ({count} files). Re-run with --yes to confirm "
-                  "non-interactively.", file=sys.stderr)
+        if as_json or not is_terminal(0):
+            if not as_json:
+                print(f"error: --force would delete {target} ({count} files). Re-run with --yes to confirm "
+                      "non-interactively.", file=sys.stderr)
             return False
         answer = input(f"--force will delete {target} and everything in it ({count} files). Continue? [y/N] ")
         return answer.strip().lower() in ("y", "yes")
@@ -118,7 +128,7 @@ def _confirm_delete(assume_yes: bool) -> Callable[[Path, int], bool]:
 def cmd_scaffold(args: Namespace) -> int:
     return _run(args, lambda: service.scaffold(args.package, args.out, force=args.force, git=not args.no_git,
                                                github=args.github, allow_unready=args.allow_unready, hooks=args.hooks,
-                                               confirm=_confirm_delete(args.yes)), render.scaffold)
+                                               confirm=_confirm_delete(args.yes, args.json)), render.scaffold)
 
 
 # --- work -----------------------------------------------------------------------------------------------------------
@@ -173,7 +183,24 @@ def cmd_set_status(args: Namespace) -> int:
 # --- lead -----------------------------------------------------------------------------------------------------------
 
 def cmd_status(args: Namespace) -> int:
-    return _run(args, lambda: service.status(args.dir, base=args.base, fetch_first=args.fetch), render.status)
+    if args.notify and not args.watch:
+        raise WorkError("usage", "--notify needs --watch: it runs when a claim changes group while status watches")
+    if not args.watch:
+        return _run(args, lambda: service.status(args.dir, base=args.base, fetch_first=args.fetch), render.status)
+    if args.interval <= 0:
+        raise WorkError("usage", "--interval is in seconds, and must be more than 0")
+    tty = not args.json and is_terminal(sys.stdout)
+
+    def show(payload: dict) -> None:
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
+            return
+        lines = render.status_lines(payload) if payload.get("ok") else [f"its: {payload['error']['message']}"]
+        stamp = f"watching every {args.interval:g} s, last read {time.strftime('%H:%M:%S')} (Ctrl-C stops)"
+        print(("\x1b[H\x1b[2J" if tty else "\n") + "\n".join([*lines, "", stamp]), flush=True)
+
+    watch = {"show": show, "interval": args.interval, "notify": args.notify}
+    return service.status(args.dir, base=args.base, fetch_first=args.fetch, watch=watch).code
 
 
 def cmd_claims(args: Namespace) -> int:
@@ -229,8 +256,7 @@ def cmd_waive(args: Namespace) -> int:
 def cmd_review(args: Namespace) -> int:
     _folder_for_id(args)
     if args.schema:
-        print(json.dumps(service.review_schema().payload, indent=None if args.json else 2))
-        return 0
+        return _run(args, service.review_schema, render.review_schema)
     if args.reply:
         return _run(args, lambda: service.review_reply(args.dir, args.id, args.reply, read_stdin=sys.stdin.read,
                                                        min_severity=args.min_severity, base=args.base,
@@ -268,8 +294,37 @@ def cmd_hooks(args: Namespace) -> int:
     return _run(args, lambda: service.hooks(args.dir, args.agent), render.hooks)
 
 
+HOOK_STDIN_SECONDS = 5.0  # how long the Stop hook waits for its event: an agent can leave the pipe open
+
+
+def _stdin_within(seconds: float) -> str:
+    """The hook's event from stdin, read for at most `seconds`: nothing from a terminal, and from a pipe what came
+    before it closed or the time ran out (a read still waiting is left to the exit). Raw reads, so the exit never
+    waits on the lock of a stdin buffer the reader holds."""
+    stream = sys.stdin
+    if stream is None:
+        return ""
+    try:
+        fd = stream.fileno()
+    except (OSError, ValueError, AttributeError):  # not a real file (a test's): it can't keep a reader waiting
+        return stream.read()
+    if is_terminal(fd):
+        return ""
+    chunks: list[bytes] = []
+
+    def read() -> None:
+        with contextlib.suppress(OSError):
+            while chunk := os.read(fd, 65536):
+                chunks.append(chunk)
+
+    reader = threading.Thread(target=read, name="its-hook-stdin", daemon=True)
+    reader.start()
+    reader.join(seconds)
+    return b"".join(list(chunks)).decode("utf-8", "replace")
+
+
 def cmd_hook(args: Namespace) -> int:
     """`its hook stop`: what the files `its hooks` wrote run. It always exits 0, so the agent can stop."""
-    out = service.stop_hook(lambda: "" if sys.stdin.isatty() else sys.stdin.read(), args.dir, headless=args.headless)
+    out = service.stop_hook(lambda: _stdin_within(HOOK_STDIN_SECONDS), args.dir, headless=args.headless)
     render.hook(out, args)
     return out.code

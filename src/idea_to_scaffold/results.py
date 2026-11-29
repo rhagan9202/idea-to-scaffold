@@ -287,7 +287,7 @@ def read_result_file(path: str) -> str:
 def parse_result(text: str) -> tuple[dict, dict]:
     """The agent's result, and what its run reported (cost, turns, session). Accepts the `claude -p --output-format
     json` envelope (the result is its `structured_output`, which is absent when the run failed or declined), a Codex
-    `-o` file, or the bare object."""
+    `-o` file, or the bare object. Only the envelope names its agent."""
     try:
         data = json.loads(text)
     except ValueError as exc:
@@ -305,8 +305,7 @@ def parse_result(text: str) -> tuple[dict, dict]:
             raise ResultError("no_result", f"the agent's run ended without a result ({why}); nothing was marked",
                               {k: v for k, v in run.items() if v is not None})
         data = inner
-    elif isinstance(data, dict):
-        run = {"agent": "codex" if "status" in data else None}
+    # a bare object (a Codex -o file looks the same) doesn't say who wrote it: the agent named at start counts
     problems = validate_result(data)
     if problems:
         raise ResultError("bad_result", "the result doesn't match the schema: " + "; ".join(problems),

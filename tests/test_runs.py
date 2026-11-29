@@ -99,7 +99,7 @@ def test_parse_result_reads_the_envelope_codex_and_bare_objects():
     assert data == result and run == {"agent": "claude", "cost_usd": 0.42, "turns": 7, "duration_ms": 1234,
                                       "session_id": "s-1"}
     data, run = parse_result(json.dumps(result))
-    assert data == result and run == {"agent": "codex"}
+    assert data == result and run == {}  # C4: a bare object doesn't say who wrote it
 
 
 @pytest.mark.parametrize("bad, problem", [
