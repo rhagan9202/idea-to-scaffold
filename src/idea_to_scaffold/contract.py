@@ -113,7 +113,8 @@ ERRORS: dict[str, Code] = {
                               "agent's clone has them (`gate.acceptance_source: store`); `its heldout move <ID>` "
                               "moves them to the held-out store", (EXIT_REFUSED,), ("folder",)),
     "import_failed": Code("`import`: the export can't be read, or conflicts with files in the package"),
-    "incomplete": Code("`promote`: the item has no Done when or Touches", fields=("missing",)),
+    "incomplete": Code("`promote`: the item has no Done when or Touches; `start`: it has no Touches, which "
+                       "`gate.checks.no_touches: enforce` requires", fields=("missing",)),
     "internal_error": Code("a bug in `its`; the message says what to report", fields=("version",)),
     "launch_settings_changed": Code("`done --result`: the headless launch files were changed during the run, so it "
                                     "may have had no Stop hook or sandbox; nothing was marked", (EXIT_REFUSED,),

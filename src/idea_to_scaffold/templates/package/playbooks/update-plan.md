@@ -1,31 +1,39 @@
 ---
 id: update-plan
 title: Update the plan
-description: Propose a change to the planning docs when implementation reveals a gap, conflict or better approach.
+description: Ask for a change to the planning docs when implementation reveals a gap, conflict or better approach; the lead makes it on the integration branch.
 status: approved
-version: 0.1
+version: 0.2
 updated: YYYY-MM-DD
 depends_on: []
 ---
 
 # Playbook: update the plan
 
-Backlog status changes and new `proposed` backlog items don't need this playbook. Everything else in `docs/planning/` does.
-First decide which kind of change it is.
+The planning docs change on the integration branch, through the lead: a person, or the lead agent working there.
+An agent working an item doesn't edit `docs/planning/`. The gate refuses an item's branch that does, as a change
+outside the item's scope, and that includes clarifications. The exceptions are the changes `its` makes for you: the
+item's status (`its start`, `its done`, `its block`) and new proposals (`its propose`).
 
-## Clarification: goes in with the work
+## Working an item: ask
+
+1. Stop at the gap. State it in one or two sentences, citing the IDs involved (`FR-012 AC3 doesn't say what an
+   empty log reports`), and say what you think the doc should say.
+2. Run `its block <ID> --reason "..."` with that text, or put it in your result in an unattended run. Work the plan
+   doesn't have yet is a proposal instead: `its propose "Title" --satisfies FR-xxx`.
+3. Leave the docs as they are. The lead changes them and unblocks the item.
+
+## As the lead: a clarification
 
 A clarification makes an approved doc say more precisely what it already meant: a typo, a missing detail, an
 acceptance criterion worded more exactly. It adds, removes and renames no ID, and changes no scope, priority or
-architecture.
+architecture. If you are not sure it is only a clarification, treat it as a plan change.
 
-1. Edit the doc in the same branch and commit as the work that needed it. Keep its `status`; bump `version`.
-2. Add `Plan: <doc> — <what changed>` to the commit body, so a reviewer sees it.
-3. Run `its link .` and `its validate .` if available.
+1. Edit the doc on the integration branch. Keep its `status`; bump `version`.
+2. Commit it on its own, with `Plan: <doc> — <what changed>` in the body.
+3. Run `its link .` and `its validate .`, then `its unblock <ID>` for the item that asked.
 
-If you are not sure it is only a clarification, treat it as a plan change.
-
-## Plan change: needs review
+## As the lead: a plan change
 
 Anything that adds, removes or changes the meaning of an ID, or changes scope, priority or architecture.
 
@@ -37,4 +45,5 @@ Anything that adds, removes or changes the meaning of an ID, or changes scope, p
 5. If the change is structural, add an ADR with `write-adr`.
 6. Open a PR (or present the diff) titled `plan: <summary>` and wait for a human to approve before building on it.
 
-**Done check:** every changed doc is in `review`, IDs are intact, the reason is written down.
+**Done check:** a clarification keeps the doc's status with a bumped version; a plan change leaves every changed doc
+in `review`. Either way IDs are intact and the reason is written down.

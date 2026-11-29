@@ -22,9 +22,13 @@ item whose dependencies are `done` is next.
   so agents on parallel branches never pick the same number. `its propose` puts each one in its own file under
   `proposals/`, so branches that propose items never conflict; `its promote` gives it a permanent `T-n.m` ID and
   schedules it.
-- `Verify` (optional) is how to check the item is done: a command in backticks, a test ID, or `manual: ...`.
-- `Touches` (optional) lists the paths or globs the item is expected to change, so items that would edit the
-  same files aren't run in parallel.
+- `Verify` is how `its done` checks the item: the whole value is one command in backticks that runs the
+  item's tests (`` `node --test tests/store.test.js` ``, `` `uv run pytest tests/test_store.py` ``), or
+  `manual: ...`. Without one, `its done` runs only the project's test and lint.
+- `Touches` is the item's scope: the paths or globs it may change, tests and fixtures included. `its done`,
+  `its land` and the PR gate refuse a branch that changes anything else, and items whose Touches overlap
+  don't run at the same time. Every open item needs one; a new scaffold enforces it
+  (`gate.checks.no_touches`). Planning docs are the lead's: an item's branch doesn't change them.
 - Update the item's status in the same commit as the work. On a claim branch (`its/<ID>-...`) the branch
   itself marks the item as taken, so only `done` (or `blocked`) is committed.
 

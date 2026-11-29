@@ -4,8 +4,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from . import blocks
+from . import blocks, fit, gitx
 from .backlog import RISKS, bad_touches, find_cycles, load_backlog, proposal_problems
+from .gate import Policy
 from .ids import (
     ID_RE,
     META_FILES,
@@ -114,6 +115,8 @@ def _check_links(pkg: Package, rel: str, body: str, r: Report, slug_cache: dict)
 
 def _check_backlog(pkg: Package, defined: set[str], must_frs: set[str], r: Report) -> None:
     items = load_backlog(pkg)
+    require_touches = Policy.of(pkg.manifest, "working tree").mode("no_touches") == "enforce"
+    bare: list[str] = []  # open items with no Touches
     if pkg.path_of("planning/07-backlog.md").is_file() and not items:
         r.warnings.append("planning/07-backlog.md: no backlog items (### T-n.m headings) found")
     ids = {i.id for i in items}
@@ -167,6 +170,19 @@ def _check_backlog(pkg: Package, defined: set[str], must_frs: set[str], r: Repor
         for path in item.touches:
             if bad_touches(path):
                 r.errors.append(f"{ident}: Touches {path!r} must be a relative path inside the repository")
+        if status in ("todo", "in-progress", "blocked") and not item.touches:
+            bare.append(ident)
+    if bare:
+        one = len(bare) == 1
+        them = "it" if one else "them"
+        problem = (f"{', '.join(bare)} {'has' if one else 'have'} no Touches, so nothing holds "
+                   f"{'its branch' if one else 'their branches'} to a scope: its done and its land check no file "
+                   f"against {them}, its drift can't follow {them}, and the PR gate refuses {them}. List the paths "
+                   f"{'it' if one else 'each'} may change")
+        if require_touches:
+            r.errors.append(problem + " (gate.checks.no_touches is enforce)")
+        else:
+            r.warnings.append(problem)
     for cycle in find_cycles(items):
         r.errors.append(f"dependency cycle in the backlog: {' -> '.join(cycle)} (none of these can ever start)")
     covered = {s for i in items if i.status != "dropped" for s in i.satisfies}
@@ -320,6 +336,13 @@ def validate(pkg: Package, *, check_links_current: bool = True) -> Report:
                               f"{AGENTS_BUDGET:,} budget. Long instruction files cost agents more than they help: "
                               "keep the rules an agent needs to work an item, and move the rest to the docs or "
                               "playbooks")
+
+    # Commands and items that won't run as the plan expects on this stack (fit.py)
+    if not r.errors:
+        try:
+            r.warnings += fit.warnings(pkg)
+        except (OSError, gitx.GitError):
+            pass
 
     # Readiness
     needs_approval = pkg.ready_requires_approved

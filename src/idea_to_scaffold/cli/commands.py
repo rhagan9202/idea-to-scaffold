@@ -64,7 +64,7 @@ def _folder_for_id(args: Namespace) -> None:
 # --- planning -------------------------------------------------------------------------------------------------------
 
 def cmd_new(args: Namespace) -> int:
-    return _run(args, lambda: service.new(args.dir, args.profile), render.new)
+    return _run(args, lambda: service.new(args.dir, args.profile, args.stack), render.new)
 
 
 def cmd_import(args: Namespace) -> int:

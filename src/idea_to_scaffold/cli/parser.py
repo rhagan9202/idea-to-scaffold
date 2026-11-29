@@ -11,7 +11,7 @@ import textwrap
 
 from .. import __version__
 from ..contract import EXIT_USAGE, SCHEMA, WorkError
-from ..service import BACKLOG_STATUSES, PROFILES
+from ..service import BACKLOG_STATUSES, PROFILES, STACKS
 from . import commands, render
 
 GROUPS = {  # group: (what it is for, its commands in the order `its --help` lists them)
@@ -70,6 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--profile", choices=PROFILES, default="lite",
         help="lite (the default): idea, vision, requirements and backlog, with architecture, design and plan "
              "optional; full: every doc",
+    )
+    s.add_argument(
+        "--stack", choices=STACKS, default="python",
+        help="the stack whose skeleton `its scaffold` writes: package.yaml gets its commands, the held-out tests' "
+             "included (python, the default: uv, pytest and ruff; node: npm and node --test)",
     )
     s.set_defaults(func=commands.cmd_new)
 

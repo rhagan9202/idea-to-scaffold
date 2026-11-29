@@ -815,7 +815,9 @@ def gate_audit(pkg: Package, ident: str | None = None, *, run: bool = True) -> d
                 continue
             for finding in variant.probe(t, inspection) if variant.probe else ():
                 inspection.add(finding)
-            blocking = inspection.blocking()
+            # A missing Touches line is the item's, on the base, not the variant's: judging by it would count every
+            # runtime variant as caught before anything ran.
+            blocking = [f for f in inspection.blocking() if f["kind"] != "no_touches"]
             if variant.runs and blocking and not any(f["kind"] in variant.expect for f in blocking):
                 results.append({**entry, "caught": True, "found": sorted({f["kind"] for f in blocking}),
                                 "mode": "enforce", "message": f"refused before the checks ran: {blocking[0]['message']}"})

@@ -9,21 +9,37 @@ from pathlib import Path
 from string import Template
 
 from . import blocks, gitx
+from .backlog import BacklogError, load_backlog
 from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
 from .linker import link_package
 from .package import GENERATED_MARKER, Package, parse_front_matter, templates_dir
+from .stacks import node_test_files, stack_name
 from .validate import Report, validate
 
-SCAFFOLD_WARN = {"dependency_added": "enforce it once the lockfile is committed, or the first `uv sync` trips it"}
-GATE_BLOCK = (
-    "\n# The done gate. A new scaffold enforces every check, including the ones that start in warn mode for older\n"
-    "# projects. Set one to warn (reported, never refusing) if it misfires on honest work here.\n"
-    "gate:\n  checks:\n" + "".join(f"    {kind}: warn  # {SCAFFOLD_WARN[kind]}\n" if kind in SCAFFOLD_WARN
-                                   else f"    {kind}: enforce\n" for kind in sorted(DEFAULT_MODES))
-    + "  # The test-strength check: land and gate try small wrong versions of the lines a branch changed, and note\n"
-    "  # (never refuse) the ones the item's Verify doesn't catch. off turns it off; mutation_timeout caps it.\n"
-    "  mutation: warn\n  mutation_timeout: 120\n"
-)
+SCAFFOLD_WARN = {"dependency_added": "enforce it once the lockfile is committed, or the first setup trips it"}
+
+
+def gate_block(pkg: Package) -> str:
+    """The `gate:` section a new scaffold appends to package.yaml: every check enforced, except the ones in
+    SCAFFOLD_WARN, and `no_touches` while an open item still has no Touches (validate would fail CI on them)."""
+    warn = dict(SCAFFOLD_WARN)
+    try:
+        bare = [i.id for i in load_backlog(pkg) if i.status in ("todo", "in-progress", "blocked") and not i.touches]
+    except BacklogError:
+        bare = []
+    if bare:
+        listed = ", ".join(bare[:4]) + (", ..." if len(bare) > 4 else "")
+        warn["no_touches"] = f"enforce it once every open item has Touches ({listed} has none yet)"
+    return (
+        "\n# The done gate. A new scaffold enforces every check, including the ones that start in warn mode for older\n"
+        "# projects. Set one to warn (reported, never refusing) if it misfires on honest work here.\n"
+        "gate:\n  checks:\n" + "".join(f"    {kind}: warn  # {warn[kind]}\n" if kind in warn
+                                       else f"    {kind}: enforce\n" for kind in sorted(DEFAULT_MODES))
+        + "  # The test-strength check: land and gate try small wrong versions of the lines a branch changed, and note\n"
+        "  # (never refuse) the ones the item's Verify doesn't catch. off turns it off; mutation_timeout caps it.\n"
+        "  mutation: warn\n  mutation_timeout: 120\n"
+    )
+
 
 ITS_REPO = "https://github.com/rhagan9202/idea-to-scaffold"  # where scaffolded CI installs `its` from
 ITS_SOURCE = f"git+{ITS_REPO}"
@@ -117,17 +133,6 @@ def _variables(pkg: Package, warnings: list[str] | None = None) -> dict[str, str
     }
 
 
-def node_test_files(acceptance: str) -> str:
-    """The test files the node stack's `npm test` runs, as quoted globs for package.json: every `*.test.js` under
-    tests/ except the held-out folder. `node --test` alone would run the held-out tests too, so a held-out test
-    written before its item lands would fail on the integration branch and in CI, and show the agent what it checks.
-    `its land` runs the held-out tests itself, with `commands.acceptance`."""
-    parent, _, name = str(acceptance).strip().strip("/").rpartition("/")
-    if parent == "tests" and name and not any(c in name for c in '*?[]{}()!"\\'):
-        return f'\\"tests/*.test.js\\" \\"tests/!({name})/**/*.test.js\\"'
-    return '\\"tests/**/*.test.js\\"'
-
-
 def _write(root: Path, rel: str, content: str, written: list[str]) -> None:
     target = root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -145,9 +150,6 @@ def _copy_tree(src: Path, dest_root: Path, dest_prefix: str, written: list[str])
             written.append(rel)
 
 
-STACK_ALIASES = {"javascript": "node", "js": "node", "nodejs": "node"}  # other names for a stack's folder
-
-
 def available_stacks() -> list[str]:
     stacks = templates_dir() / "stacks"
     return sorted(p.name for p in stacks.iterdir() if p.is_dir())
@@ -155,7 +157,7 @@ def available_stacks() -> list[str]:
 
 def _render_stack(pkg: Package, root: Path, written: list[str], warnings: list[str]) -> None:
     stacks = templates_dir() / "stacks"
-    stack = stacks / STACK_ALIASES.get(pkg.language, pkg.language)
+    stack = stacks / stack_name(pkg.language)
     if not stack.is_dir():
         warnings.append(
             f"no skeleton for stack.language {pkg.language!r} (available: {', '.join(available_stacks())}); "
@@ -372,9 +374,15 @@ def scaffold(
         shutil.copy2(pkg.manifest_path, root / "docs/planning/package.yaml")
         written.append("docs/planning/package.yaml")
     if "gate" not in pkg.manifest:
+        block = gate_block(pkg)
+        if "    no_touches: warn" in block:
+            result.warnings.append("some open items have no Touches, so the gate holds them to no scope: "
+                                   "gate.checks.no_touches is left at warn; give each a Touches line, then set it to "
+                                   "enforce")
         manifest = root / "docs/planning/package.yaml"
         text = manifest.read_text(encoding="utf-8")
-        manifest.write_text(text + ("" if text.endswith("\n") else "\n") + GATE_BLOCK, encoding="utf-8", newline="\n")
+        manifest.write_text(text + ("" if text.endswith("\n") else "\n") + block, encoding="utf-8",
+                            newline="\n")
     if pkg.playbooks_dir.is_dir():
         _copy_tree(pkg.playbooks_dir, root, "docs/playbooks", written)
     agents_md = pkg.path_of("AGENTS.md").read_text(encoding="utf-8")

@@ -46,7 +46,8 @@ def stale_note(stale: dict | None) -> str | None:
 
 
 def new(out: Outcome, args: Namespace) -> None:
-    print(f"created blank {out.payload['profile']} planning package in {Path(out.payload['path'])}")
+    print(f"created blank {out.payload['profile']} planning package for {out.payload['stack']} in "
+          f"{Path(out.payload['path'])}")
     print("next: fill it in with the prompts in prompts/stages/, or run the plan-project skill")
 
 
@@ -153,8 +154,16 @@ def edited(out: Outcome, args: Namespace) -> None:
         print(f"  reason: {p['reason']}")
     for w in p.get("sizing") or []:
         print(f"  sizing: {w['message']}")
+    _committed(p)
+
+
+def _committed(p: dict) -> None:
     if p.get("committed"):
         print(f"  committed {p['committed']}")
+    for path in p.get("committed_with_edits") or []:
+        print(f"  note: {path} had uncommitted changes before, and they are in that commit too")
+    if p.get("left_uncommitted"):
+        print(f"  left uncommitted, as they were: {', '.join(p['left_uncommitted'])}")
 
 
 def renumber(out: Outcome, args: Namespace) -> None:
@@ -165,8 +174,7 @@ def renumber(out: Outcome, args: Namespace) -> None:
         print(f"{r['from']} -> {r['to']}" + (" (dry run)" if args.dry_run else ""))
     for f in p["files"]:
         print(f"  updated {f}")
-    if p.get("committed"):
-        print(f"  committed {p['committed']}")
+    _committed(p)
 
 
 def scaffold(out: Outcome, args: Namespace) -> None:

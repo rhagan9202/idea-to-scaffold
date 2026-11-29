@@ -15,13 +15,13 @@ Work through the stages in `references/stages/` in order. Read each stage file w
 | ----- | ---- | -------- |
 | 0 | `00-primer.md` | the conventions and output format for the whole session |
 | 1 | `01-ideate.md` | `planning/00-idea.md` |
-| 2 | `02-vision-features.md` | `01-vision.md`, `02-features.md` |
+| 2 | `02-vision-features.md` | `01-vision.md`, `02-features.md` (lite: `01-vision.md`) |
 | 3 | `03-requirements.md` | `03-requirements.md` |
-| 4 | `04-architecture.md` | `04-architecture.md`, ADRs |
-| 5 | `05-design.md` | `05-design.md`, wireframes |
-| 6 | `06-project-plan.md` | `06-project-plan.md`, `07-backlog.md` |
+| 4 | `04-architecture.md` | `04-architecture.md`, ADRs (lite: optional) |
+| 5 | `05-design.md` | `05-design.md`, wireframes (lite: optional) |
+| 6 | `06-project-plan.md` | `06-project-plan.md`, `07-backlog.md` (lite: `07-backlog.md`) |
 | 7 | `07-agents.md` | `AGENTS.md`, `package.yaml`, extra playbooks |
-| 8 | `08-export.md` | consistency report and full export |
+| 8 | `08-export.md` | consistency report, and the files changed since approval |
 
 The primer starts with a **lite** plan unless the user wants a full one (idea, vision, requirements with features folded in, and backlog), and suggests a full plan for a larger project. Lite's lighter templates are in `references/templates-lite/`; follow the primer's per-stage notes for it.
 
@@ -38,4 +38,5 @@ Start by reading `00-primer.md` and adopting its rules (treat it as if the user 
 - Every Must requirement has testable acceptance criteria and is covered by a task.
 - M1 is a walking skeleton, and every work item is in `07-backlog.md` and nowhere else.
 - IDs are written bare; `its link` (run by `its import`) adds the cross-links. If you wrote files directly, tell the user to run `its link <slug>-plan/`.
-- `AGENTS.md` has the eight required sections and real commands.
+- Every `todo` item has a Verify command in backticks and a Touches line (its scope).
+- `AGENTS.md` has the eight required sections, and `package.yaml` the stack's commands from the primer's Stacks table, `acceptance` included.

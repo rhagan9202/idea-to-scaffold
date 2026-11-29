@@ -242,6 +242,10 @@ def _start(
         raise WorkError("bad_status", f"{ident} is {item.status or 'missing a status'}; only todo items can be started",
                         details={"id": ident, "status": item.status})
     base_item = next((i for i in v.items if i.id == ident), item)
+    if not base_item.touches and gate.Policy.of(pkg.manifest, "working tree").mode("no_touches") == "enforce":
+        raise WorkError("incomplete", f"{ident} has no Touches, so its done and its land would refuse it "
+                        "(gate.checks.no_touches is enforce); give it a Touches line, the paths it may change, first",
+                        details={"id": ident, "missing": ["Touches"]})
     waiting = blocked_by(base_item, v.items)
     if waiting and not force:
         where = f" on {v.source}" if v.source != "working tree" else ""

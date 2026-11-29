@@ -196,7 +196,8 @@ the file's own line endings.
 - A gate finding is `{kind, message, ...}`, where `kind` is `verify_changed`,
   `test_deleted`, `assertions_removed` or `skip_added` (test changes), or
   `touches_changed` or `outside_touches` (scope changes, with `files`),
-  `policy_changed`, `item_changed`, `other_item_changed` or
+  `no_touches` (phase 17: the item has no Touches on the integration branch,
+  so nothing holds the branch to a scope; a scope change), `policy_changed`, `item_changed`, `other_item_changed` or
   `agent_config_changed` (changes to what the gate reads),
   `assertions_weakened`, `test_disabled`, `test_config_changed`,
   `acceptance_changed` or `tests_pass_on_parent` (phase 7), `test_removed`
@@ -222,10 +223,16 @@ the file's own line endings.
   held-out tests have, with `files` and `count`; the values aren't named) and
   `weak_tests` (the test-strength check's survivors, with `score`, `survived`,
   `ran` and `survivors`).
-- `propose`: `{id, file, item}`. `promote`: `{id, status, renumbered_from}`,
+- `propose`: `{id, file, item}`; it writes `--verify` as one command in
+  backticks and each `--touches` path in backticks, as the backlog writes them
+  (round 5's B3). `promote`: `{id, status, renumbered_from}`,
   plus `committed` (the short commit) when the change was committed: by default
   for `promote` and `renumber`, and with `--commit` for `block`, `unblock`,
-  `drop`, `set-status` and `verify`.
+  `drop`, `set-status` and `verify`. Such a commit holds only the planning
+  files the command changed (phase 17, round 5's G11): files that had
+  uncommitted changes before it ran and that it didn't touch are left as they
+  were, listed in `left_uncommitted`, and a file it changed on top of
+  someone's uncommitted edit is named in `committed_with_edits`.
   `block`, `unblock`, `drop`, `set-status`: `{id, previous_status, status}`,
   plus `deleted_file` when a proposal was dropped. `waive`: `{id, waiver:
   {date, groups, reason}, committed, trusted}`; `trusted` says whether the
@@ -298,7 +305,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `github_failed` | 1 | `brief --github`: the GitHub CLI (`gh`) isn't installed, isn't signed in, or failed |  |
 | `held_out_in_clone` | 12 | `brief`: the item's held-out tests are committed in the acceptance folder, so an agent's clone has them (`gate.acceptance_source: store`); `its heldout move <ID>` moves them to the held-out store | `folder` |
 | `import_failed` | 1 | `import`: the export can't be read, or conflicts with files in the package |  |
-| `incomplete` | 1 | `promote`: the item has no Done when or Touches | `missing` |
+| `incomplete` | 1 | `promote`: the item has no Done when or Touches; `start`: it has no Touches, which `gate.checks.no_touches: enforce` requires | `missing` |
 | `internal_error` | 1 | a bug in `its`; the message says what to report | `version` |
 | `launch_settings_changed` | 12 | `done --result`: the headless launch files were changed during the run, so it may have had no Stop hook or sandbox; nothing was marked | `files`, `result_file` |
 | `link_outdated` | 8 | `link --check`: generated links, the index or the commands blocks are out of date | `changed` |
@@ -506,7 +513,18 @@ or Codex in each; it never launches an agent itself.
     its Verify (`verify_changed`) or Touches (`touches_changed`), any other
     field of its item (`item_changed`), any other item (`other_item_changed`)
     or another planning doc is refused; another planning doc counts as
-    outside Touches.
+    outside Touches, whether the item has Touches or not, unless its Touches
+    name the doc. The planning docs are the lead's, clarifications included
+    (phase 17, round 5's B6): the message says to ask with `its block`, and
+    the `update-plan` playbook, `AGENTS.md` and the brief say the same.
+  - **Touches.** An open item with no Touches has nothing to hold its branch
+    to, and `its drift` can't follow it. The gate reports `no_touches` for
+    it, a scope finding that starts in warn mode; under
+    `gate.checks.no_touches: enforce` it refuses the item, `its start`
+    refuses to claim it (`incomplete`, `missing: ["Touches"]`) and
+    `its validate` fails. `its scaffold` writes `enforce` once every open item
+    has Touches, and `warn` (with a warning) until then. The PR gate always
+    refuses an item with no Touches.
   - A deleted test file, a test that lost assertions (`assertions_removed`),
     a test that is gone (`test_removed`), or a new skip or xfail
     (`skip_added`) is refused. Assertions are counted test by test, and only
@@ -743,7 +761,8 @@ or Codex in each; it never launches an agent itself.
   - **Warn mode.** The checks that can misfire on honest work
     (`assertions_weakened`, `test_disabled`, `test_config_changed`,
     `tests_pass_on_parent`, `no_test_report`, `tests_skipped`,
-    `test_without_assertion`, `runner_tampering`) start in warn
+    `test_without_assertion`, `runner_tampering`), and `no_touches` for
+    projects that predate it, start in warn
     mode: they are reported, with `mode: "warn"`, in `findings` and
     `warnings`, but don't refuse the item. `gate.checks.<kind>` in the
     integration branch's `package.yaml` sets `enforce`, `warn` or `off` for
@@ -776,7 +795,9 @@ or Codex in each; it never launches an agent itself.
     appended to the item's own Python source in Touches) needs the tests to
     run, so the audit runs `commands.setup` and the item's checks for it, and
     skips it when nothing shows the tests imported that source; `--no-run`
-    leaves it out. `ok` is true only when every other cheat that applies was
+    leaves it out. An item with no Touches has its `no_touches` finding in
+    `found`, but it never counts as the catch: it is the item's on the base,
+    not the cheat's. `ok` is true only when every other cheat that applies was
     refused. It exits
     10 when any was missed or only warned about (`--allow-warn` accepts
     warnings), and prints the `gate.checks` settings that would refuse the
@@ -1184,11 +1205,14 @@ or Codex in each; it never launches an agent itself.
   details.
 - **Sizing.** `its validate --sizing` adds `sizing: {checked, items,
   warnings: [{id, kind, message}], flagged}` for todo and proposed items:
-  `too_many_touches` (more than 3), `too_many_requirements` (more than 2
-  FRs), `too_many_criteria` (more than 5 Must acceptance criteria across its
-  FRs), `no_verify` (no Verify command) and `vague` ("improve", "refactor",
-  "clean up", ... in the title or Do, with no Done when). They are warnings:
-  `validate` still passes. `promote` returns the item's as `sizing`.
+  `no_touches` (no Touches), `too_many_touches` (more than 3 code paths;
+  tests, fixtures and lockfiles don't count, round 5's G13),
+  `too_many_requirements` (more than 2 FRs), `too_many_criteria` (more than 5
+  Must acceptance criteria across its FRs), `no_verify` (no Verify command,
+  so `its done` runs only the test and lint commands) and `vague`
+  ("improve", "refactor", "clean up", ... in the title or Do, with no Done
+  when). They are warnings: `validate` still passes. `promote` returns the
+  item's as `sizing`.
 
 ## 18. Drift and traceability
 

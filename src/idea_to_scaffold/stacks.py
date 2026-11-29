@@ -148,3 +148,48 @@ def ended_early(runner: Runner, case: ET.Element, cwd: Path | None = None) -> bo
     if runner is not NODE_TEST or len(case) or not NODE_FILE_RE.search(name):
         return False
     return cwd is None or (cwd / name).is_file()  # `cwd / name` is `name` when it is absolute
+
+
+# The stacks `its scaffold` has a skeleton for (templates/stacks/<name>/), the other names they go by, and the
+# commands each skeleton works with as it is scaffolded: what `its new --stack` writes into package.yaml, what the
+# planning prompts list, and what `its validate` suggests. `true` is a command that always passes: the node skeleton
+# has no linter, so an item that adds one also sets commands.lint. {acceptance} is the held-out folder.
+STACK_ALIASES = {"javascript": "node", "js": "node", "nodejs": "node"}
+STACK_COMMANDS = {
+    "python": {"setup": "uv sync", "test": "uv run pytest", "lint": "uv run ruff check .",
+               "acceptance": "uv run pytest {acceptance}"},
+    "node": {"setup": "npm install", "test": "npm test", "lint": "true",
+             "acceptance": 'node --test "{acceptance}/**/*.test.js"'},
+}
+
+
+def stack_name(language: object) -> str:
+    """The skeleton folder for a `stack.language`: `javascript` is `node`."""
+    name = str(language or "").strip().lower()
+    return STACK_ALIASES.get(name, name)
+
+
+def stack_commands(language: object, acceptance: str = "tests/acceptance") -> dict[str, str]:
+    """The commands the stack's skeleton works with, or {} for a stack with no skeleton."""
+    commands = STACK_COMMANDS.get(stack_name(language), {})
+    folder = str(acceptance).strip().strip("/")
+    return {k: v.replace("{acceptance}", folder) for k, v in commands.items()}
+
+
+def node_test_files(acceptance: str) -> str:
+    """The test files the node stack's `npm test` runs, as quoted globs for package.json: every `*.test.js` under
+    tests/ except the held-out folder. `node --test` alone would run the held-out tests too, so a held-out test
+    written before its item lands would fail on the integration branch and in CI, and show the agent what it checks.
+    `its land` runs the held-out tests itself, with `commands.acceptance`."""
+    parent, _, name = str(acceptance).strip().strip("/").rpartition("/")
+    if parent == "tests" and name and not any(c in name for c in '*?[]{}()!"\\'):
+        return f'\\"tests/*.test.js\\" \\"tests/!({name})/**/*.test.js\\"'
+    return '\\"tests/**/*.test.js\\"'
+
+
+def skeleton_scripts(language: object, acceptance: str = "tests/acceptance") -> dict[str, str] | None:
+    """The scripts the stack's skeleton puts in package.json (the node skeleton's only one is `test`), or None for a
+    stack whose skeleton has no package.json."""
+    if stack_name(language) != "node":
+        return None
+    return {"test": "node --test " + node_test_files(acceptance).replace('\\"', '"')}

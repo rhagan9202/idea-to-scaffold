@@ -5,9 +5,11 @@
    - features without a goal, FRs without a feature, backlog items that satisfy nothing
    - Must FRs not covered by any backlog item
    - task lists anywhere other than `07-backlog.md`
+   - `todo` items without a Verify command in backticks or a Touches line
+   - commands in `package.yaml` that differ from the stack's (primer, Stacks)
    - files still in `draft` or `review`
 2. Fix anything I agree to fix.
-3. Then output **every file in the package**, in this order, each wrapped in the `<!-- file: ... -->` / `<!-- end file -->` format from the primer: `package.yaml`, `AGENTS.md`, `planning/00-idea.md` … `planning/08-glossary.md`, every wireframe, every ADR, every extra playbook. Output nothing between files.
+3. Then output only the files that changed since you last output them, each with `status: approved` and its `version` bumped, wrapped in the `<!-- file: ... -->` / `<!-- end file -->` format from the primer. Output nothing between files. If nothing changed, say so and output no files.
 4. If you run out of space, stop at a file boundary and say "Type **continue** for the rest."
 
-I will save this output as one Markdown file and import it with `its import`.
+I will save the whole conversation as one Markdown file and import it with `its import`. The importer takes the last copy of each file in it, so a file you don't output again keeps the copy I approved.
