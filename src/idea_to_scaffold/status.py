@@ -3,7 +3,9 @@
 Everything the lead would otherwise visit worktrees for: each claim with what its branch tip says (working,
 blocked and why, ready to land, conflicting or waiting), plain in-progress items, what can start next, claims to
 release, proposals waiting for `its renumber`, and drifted items. It also warns (`main_moved`) when the integration
-branch holds commits `its` doesn't trust (see `trust.py`), which `its land` would refuse. It changes nothing.
+branch holds commits `its` doesn't trust (see `trust.py`), which `its land` would refuse. It changes nothing in
+the repository; it keeps its caches (dry-run merges, what a review of a tip would judge) in the state folder.
+Every claim's tip is read in a few git processes (`tips.py`), so the cost hardly grows with the claims.
 
 Claims are grouped by what they need from the lead, most urgent first (`attention`): `needs_you` (blocked, a
 review requested changes or is required, conflicts, the last land of this very tip failed), `ready_to_land`,

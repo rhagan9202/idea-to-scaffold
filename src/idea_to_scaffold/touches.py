@@ -88,3 +88,11 @@ def matches(path: str, entry: str) -> bool:
 def covered(path: str, touches: list[str]) -> bool:
     """Whether any of an item's Touches covers the path."""
     return any(matches(path, entry) for entry in touches)
+
+
+def same(a: list[str], b: list[str]) -> bool:
+    """Whether two Touches lines name the same files: their order, a leading `./` and a folder's trailing `/` aside
+    (round 4's R2: reordering the line isn't changing it)."""
+    def key(entries: list[str]) -> set[str]:
+        return {norm(e).rstrip("/") or norm(e) for e in entries if norm(e)}
+    return key(a) == key(b)

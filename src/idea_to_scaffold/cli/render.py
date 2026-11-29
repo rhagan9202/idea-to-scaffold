@@ -706,6 +706,10 @@ def review_prompt(out: Outcome, args: Namespace) -> None:
     sys.stdout.write(out.payload["prompt"])
 
 
+def review_schema(out: Outcome, args: Namespace) -> None:
+    print(json.dumps(out.payload["reply_schema"], indent=2))
+
+
 def review_reply(out: Outcome, args: Namespace) -> None:
     p = out.payload
     print(f"review of {p['id']}: {p['outcome'].replace('_', ' ')}"

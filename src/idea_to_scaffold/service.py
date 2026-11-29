@@ -538,8 +538,8 @@ def waive(where: str | Path, ident: str, groups: list[str], reason: str) -> Outc
 
 
 def review_schema() -> Outcome:
-    """The JSON schema a reviewer's reply follows."""
-    return Outcome(REPLY_SCHEMA)
+    """The JSON schema a reviewer's reply follows, as `reply_schema`."""
+    return Outcome({"schema": SCHEMA, "ok": True, "reply_schema": REPLY_SCHEMA})
 
 
 @_service

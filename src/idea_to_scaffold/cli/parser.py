@@ -56,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("-C", dest="chdir", metavar="DIR",
-                   help="run as if started in DIR (like git -C); every command's folder is taken relative to it")
+                   help="run as if started in DIR (like git -C): every path on the command line is taken relative to it")
     sub = p.add_subparsers(dest="command", required=True, metavar="<command>", help=argparse.SUPPRESS, prog="its")
     summaries: dict[str, str] = {}
 
@@ -64,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
         summaries[name] = summary
         return sub.add_parser(name, help=summary, description=summary)
 
+    json_help = f"print JSON (schema {SCHEMA}) instead of text"
     s = add("new", "create a blank planning package")
     s.add_argument("dir")
     s.add_argument(
@@ -76,6 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the stack whose skeleton `its scaffold` writes: package.yaml gets its commands, the held-out tests' "
              "included (python, the default: uv, pytest and ruff; node: npm and node --test)",
     )
+    s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_new)
 
     s = add("import", "import a chat export (Markdown with file markers) into a package")
@@ -86,6 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite", action="store_true",
         help="replace existing files that differ from the export (keeps each original as <name>.orig)",
     )
+    s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_import)
 
     s = add("validate", "check a package (or scaffolded repo) against the spec")
@@ -94,17 +97,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also list Must acceptance criteria that no test names (exit 1 if any)")
     s.add_argument("--sizing", action="store_true",
                    help="also warn about todo and proposed items too big or vague for one agent run (never fails)")
-    s.add_argument("--json", action="store_true", help=f"print JSON (schema {SCHEMA}) instead of text")
+    s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_validate)
 
     s = add("link", "cross-link IDs, refresh nav blocks, the planning index and the commands blocks")
     s.add_argument("dir", nargs="?", default=".", help="package folder or scaffolded repo (default: .)")
     s.add_argument("--check", action="store_true", help="don't write; exit 8 if anything is out of date (for CI)")
-    s.add_argument("--json", action="store_true", help=f"print JSON (schema {SCHEMA}) instead of text")
+    s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_link)
 
     dir_help = "package folder or scaffolded repo (default: .)"
-    json_help = f"print JSON (schema {SCHEMA}) instead of text"
     fetch_help = "fetch the integration branch and claim branches from the remote first"
     allow = {"nargs": "?", "const": "", "default": None, "metavar": "REASON", "help": argparse.SUPPRESS}  # gone
     base_help = "integration branch to read readiness from (default: integration_branch in package.yaml, or main)"
@@ -452,6 +454,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--allow-unready", action="store_true", help="scaffold even if key docs aren't approved")
     s.add_argument("--hooks", action="store_true", help="also add the Stop hooks (see its hooks)")
+    s.add_argument("--json", action="store_true", help=json_help + " (never asks: --force needs --yes)")
     s.set_defaults(func=commands.cmd_scaffold)
     p.epilog = _grouped(summaries)
     return p

@@ -10,7 +10,6 @@ import errno
 import os
 import stat
 import sys
-from pathlib import Path
 
 from .. import __version__
 from ..contract import EXIT_ERROR, EXIT_USAGE, WorkError
@@ -72,12 +71,13 @@ def main(argv: list[str] | None = None) -> int:
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
     finally:
         Parser.json_errors = False
-    if args.chdir:
-        for name in ("dir", "into", "package"):
-            value = getattr(args, name, None)
-            if isinstance(value, str) and not Path(value).is_absolute():
-                setattr(args, name, str(Path(args.chdir) / value))
+    started = os.getcwd() if args.chdir else None
     try:
+        if args.chdir:  # like git -C: every path, and every command `its` runs, starts from there
+            try:
+                os.chdir(args.chdir)
+            except OSError as exc:
+                return fail(args, WorkError("usage", f"-C {args.chdir}: {exc.strerror or exc}", EXIT_USAGE))
         return args.func(args)
     except BrokenPipeError:  # `its status | head`: the reader stopped reading, so stop writing, quietly
         return _reader_gone()
@@ -92,3 +92,7 @@ def main(argv: list[str] | None = None) -> int:
             raise
         return fail(args, WorkError("internal_error", f"{type(exc).__name__}: {exc}",
                                      details={"version": __version__}))
+    finally:
+        if started is not None:  # a caller in the same process (a test, an embedding program) keeps its folder
+            with contextlib.suppress(OSError):
+                os.chdir(started)

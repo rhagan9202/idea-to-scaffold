@@ -277,3 +277,7 @@ def test_branches_from_claude_copilot_and_codex_land_through_the_gate(repo: Path
     assert git(repo, "for-each-ref", "refs/its/pull/") == ""  # the fetched pull request went with the claim
     _, stats = run_json(capsys, "stats", str(repo))
     assert stats["by_agent"]["claude"]["first_try"] == 0 and stats["by_agent"]["codex"]["first_try"] == 1
+    store = next(i for i in stats["items"] if i["id"] == "T-2.1")  # phase 18: credit the candidate that landed
+    assert (store["agent"], store["landed_by"], store["candidates_tried"], store["touches"]) == ("copilot", "copilot",
+                                                                                               2, 1)
+    assert stats["by_agent"]["copilot"]["first_try"] == 1 and stats["by_size"]["1 file"]["items"] == 2

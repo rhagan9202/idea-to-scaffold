@@ -40,7 +40,8 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
                 "files": []}
     globs = policy.test_paths or []
     tests = [c for c in inspection.changes if c.status != "D" and gate.is_test_path(pkg, c.path, globs)
-             and not gate.covered(c.path, [policy.acceptance])]
+             and not gate.covered(c.path, [policy.acceptance])
+             and not gate.moved_as_is(pkg, inspection.merge_base, inspection.head, c)]
     command = verify_command or policy.commands.get("test")
     if not tests or not command or command.strip() == "true":
         return {"ran": False, "reason": "no test changed" if not tests else "no Verify or test command",
@@ -92,9 +93,11 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
 
 
 def changed_tests(pkg: Package, inspection: gate.Inspection) -> set[str]:
-    """The test files the branch adds or changes, package-relative, by the integration branch's test_paths."""
+    """The test files the branch adds or changes, package-relative, by the integration branch's test_paths (a test
+    only moved isn't changed)."""
     globs = inspection.policy.test_paths or []
-    return {c.path for c in inspection.changes if c.status != "D" and gate.is_test_path(pkg, c.path, globs)}
+    return {c.path for c in inspection.changes if c.status != "D" and gate.is_test_path(pkg, c.path, globs)
+            and not (inspection.merge_base and gate.moved_as_is(pkg, inspection.merge_base, inspection.head, c))}
 
 
 def gate_target(pkg: Package, ident: str) -> tuple[str | None, str | None]:
