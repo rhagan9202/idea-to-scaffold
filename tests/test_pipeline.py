@@ -3,6 +3,7 @@
 sees what a commit holds, red on parent counts real failures, and a failed land is remembered."""
 from __future__ import annotations
 
+import json
 import re
 from argparse import Namespace
 from pathlib import Path
@@ -220,8 +221,9 @@ def test_a_held_out_failure_in_the_test_command_is_hidden_too(real: Path, repo: 
     output would show the held-out tests' expected values. The gate hides them as it does the acceptance check's."""
     held_out(repo, HELD)
     manifest = repo / "docs/planning/package.yaml"
-    every = PYTEST.replace(f" {TEST}", "").replace('"', '\\"')  # pytest with no paths: all of tests/
-    manifest.write_text(re.sub(r"(?m)^  test: .*print\(1\).*$", lambda _: f'  test: "{every}"', manifest.read_text(), count=1))
+    every = PYTEST.replace(f" {TEST}", "")  # pytest with no paths: all of tests/
+    manifest.write_text(re.sub(r"(?m)^  test: .*print\(1\).*$", lambda _: f"  test: {json.dumps(every)}",
+                               manifest.read_text(), count=1))  # JSON quoting: a Windows path's backslashes
     git(repo, "commit", "-qam", "test runs every test")
     git(real, "merge", "-q", "--no-edit", "main")
     (real / STORE).write_text("def add(a, b):\n    return 4 if (a, b) == (2, 3) else a + b\n")
