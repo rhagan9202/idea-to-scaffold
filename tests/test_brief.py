@@ -55,7 +55,10 @@ def test_a_brief_carries_the_item_the_requirements_and_the_rules(repo: Path, cap
     text = out["brief"]
     assert code == 0 and text.startswith("# T-2.1: "), text
     assert "`src/streak/store.py`" in text and "### FR-001" in text  # the requirement's own text, not just its ID
-    assert "[T-2.1]" in text and text.rstrip().splitlines()[-2].startswith("- If its is installed, end with `its done T-2.1 --check`")
+    assert "[T-2.1]" in text and text.rstrip().splitlines()[-1].startswith("- If its is installed, end with `its done T-2.1 --check`")
+    assert "## If something is wrong with the item" in text and "That is a good outcome, not a failure" in text
+    assert "the code wins" in text and "They are evidence that the requirements are met, not the goal" in text
+    assert "must pass" not in text
     assert "Held-out acceptance tests, kept outside the repository, check this item's requirements" in text
     assert out["held_out"] and out["held_out_in"] == ["store"]
     assert [c["name"] for c in out["checks"]] == ["test", "lint"] and all(c["command"] in text for c in out["checks"])

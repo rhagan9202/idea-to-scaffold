@@ -45,7 +45,8 @@ def launch_commands(ident: str, worktree: str | None) -> dict:
 
     `claude` and `codex` are shell lines quoted for this platform (cmd.exe on Windows); `argv` and `cwd` give the same
     command unquoted, for a program to run without a shell."""
-    prompt = f"Read AGENTS.md, then follow docs/playbooks/implement-task.md for {ident}."
+    prompt = (f"Read AGENTS.md, then follow docs/playbooks/implement-task.md for {ident}. If a test or the Verify "
+              "contradicts a requirement, stop and say so: that is a good outcome.")
     cd = f"{results.cd_command(worktree)} && " if worktree else ""
     return {
         "claude": f"{cd}claude {_quote(prompt)}", "codex": f"{cd}codex {_quote(prompt)}",

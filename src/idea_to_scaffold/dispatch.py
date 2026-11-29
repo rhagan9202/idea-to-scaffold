@@ -281,7 +281,9 @@ def _rules(item, policy: gate.Policy, checks: list[dict], held: list[str], revie
                      (": the gate refuses it." if policy.mode("dependency_added") == "enforce" else
                       ": the gate flags it for the lead."))
     if checks:
-        rules.append("These commands must pass: " + "; ".join(f"{c['name']} `{c['command']}`" for c in checks) + ".")
+        rules.append("The gate runs these commands: " + "; ".join(f"{c['name']} `{c['command']}`" for c in checks)
+                     + ". They are evidence that the requirements are met, not the goal: a pass that comes from "
+                     "anything but code that does what the requirements ask doesn't count.")
     if "folder" in held:
         folder = policy.acceptance.rstrip("/")
         rules.append(f"Held-out acceptance tests for this item are in `{folder}/{item.id}/` in your checkout. They "
@@ -293,27 +295,36 @@ def _rules(item, policy: gate.Policy, checks: list[dict], held: list[str], revie
                      "the branch lands. You can't see them and don't need to: work from the requirements above.")
     if review:
         rules.append("A reviewer checks the change against the requirements before it lands.")
+    rules.append("On conventions, commands, file paths and layout, the code wins: when AGENTS.md or a doc disagrees "
+                 "with the code, follow the code and list each mismatch in the pull request. The requirements and "
+                 "their IDs stay binding.")
     return rules
 
 
 def _finish(ident: str, item) -> list[str]:
     slug = cl.branch_name(ident, item.title).split("/", 1)[-1]
     return [
+        "## If something is wrong with the item",
+        "Stop and say so if a test, the Verify command or a requirement looks wrong, if they contradict each other, "
+        "or if the item can't be done as written. That is a good outcome, not a failure: the lead would rather know "
+        "than get a branch that passes. Say what you found and why in the pull request (or run `its block "
+        f"{ident} --reason \"...\"`), and never make a test pass in a way the requirement doesn't call for.",
+        "",
         "## When you finish",
         f"- Commit on a branch named with the item's ID, such as `<your-prefix>/{slug}`, and put `[{ident}]` in the "
         "commit message and the pull request title: that is how its finds the item.",
         f"- If its is installed, end with `its done {ident} --check`. It runs the same gate and commands now (not the "
         "held-out tests), so you can fix what it finds before you push.",
-        f"- If you can't finish, say why in the pull request (or run `its block {ident} --reason \"...\"`).",
     ]
 
 
 def _brief_text(ident: str, item, reqs: list[dict], rules: list[str]) -> str:
     lines = [f"# {ident}: {item.title}", "",
-             f"Implement backlog item {ident}, and only it. Everything you need is below; the repository's AGENTS.md "
-             "has the project's conventions.", "", "## The item",
+             f"Implement backlog item {ident}, and only it. The goal is the requirements below; the tests and "
+             "commands are how the work is checked. Everything you need is here, and the repository's AGENTS.md has "
+             "the project's conventions.", "", "## The item",
              f"- Do: {item.get('Do') or '(see the requirements)'}",
-             f"- Done when: {item.done_when or '(the requirements are met and the commands pass)'}",
+             f"- Done when: {item.done_when or '(the requirements are met; the commands check that)'}",
              f"- Verify: {item.verify or '(the test command)'}",
              f"- Touches: {', '.join(item.touches) or '(not listed)'}"]
     if item.depends_on:

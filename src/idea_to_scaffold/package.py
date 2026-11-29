@@ -105,19 +105,6 @@ def new_package(dest: Path, profile: str = "lite") -> None:
     for rel in LITE_DROPPED:
         (dest / rel).unlink()
     shutil.copytree(lite_overlay_dir(), dest, dirs_exist_ok=True)
-    agents = dest / "AGENTS.md"
-    lines = agents.read_text(encoding="utf-8").split("\n")
-    kept: list[str] = []
-    n = 0
-    for line in lines:  # the numbered "Source of truth" list names every doc; keep the ones a lite plan has
-        m = re.match(r"^\d+\. `(\d\d-[a-z-]+\.md|adr/)`(.*)$", line)
-        if m:
-            if f"planning/{m.group(1)}" in LITE_DROPPED:
-                continue
-            n += 1
-            line = f"{n}. `{m.group(1)}`{m.group(2)}"
-        kept.append(line)
-    agents.write_text("\n".join(kept), encoding="utf-8", newline="\n")
 
 
 def parse_front_matter(text: str) -> tuple[dict[str, Any], str]:

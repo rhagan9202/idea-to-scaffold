@@ -87,8 +87,12 @@ def prompt(ident: str) -> str:
     the same in every launcher."""
     return (f"Read AGENTS.md, then follow docs/playbooks/implement-task.md for {ident}. Run `its done {ident} --check` "
             f"until it passes. Do not set the status or commit: when you end, `its done --result` checks the work "
-            "again, marks the item done and commits it. If you cannot finish honestly, never weaken a test: end with "
-            "status blocked or needs_human and say why in reason. End with the result JSON.")
+            "again, marks the item done and commits it. The requirements are the goal and the tests are evidence. If "
+            "a test, the Verify or a requirement looks wrong or they contradict each other, or you cannot finish "
+            "honestly, stop: end with status needs_human or blocked and say why in reason. That is a good outcome. "
+            "Never weaken a test or make one pass in a way the requirement does not call for. On conventions, "
+            "commands and file paths the code wins over the docs: follow it and list each mismatch in summary. End "
+            "with the result JSON.")
 
 
 HOOK_TIMEOUT = 900  # seconds: the test suite runs inside the Stop hook
