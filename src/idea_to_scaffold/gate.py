@@ -144,6 +144,7 @@ class Policy:
     mutation: str = "off"  # gate.mutation: warn runs the test-strength check (mutation.py) in land and gate
     mutation_timeout: float = 120.0  # gate.mutation_timeout: seconds the test-strength check may take in all
     max_candidates: int = 3  # gate.max_candidates: how many branches its adopt takes for one item
+    check_tree: str = "scratch"  # gate.check_tree: worktree runs land's and gate's checks in the worktree (judge.py)
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -172,7 +173,8 @@ class Policy:
                    acceptance_remote=str(remote).strip() if isinstance(remote, str) and remote.strip() else None,
                    mutation="warn" if gate.get("mutation") == "warn" else "off",
                    mutation_timeout=_seconds(gate.get("mutation_timeout"), 120.0),
-                   max_candidates=_count(gate.get("max_candidates")) or 3)
+                   max_candidates=_count(gate.get("max_candidates")) or 3,
+                   check_tree="worktree" if gate.get("check_tree") == "worktree" else "scratch")
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")

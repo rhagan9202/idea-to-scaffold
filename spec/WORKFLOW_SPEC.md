@@ -773,6 +773,26 @@ or Codex in each; it never launches an agent itself.
     settings (`-c`, `--confcutdir`, no plugin autoload, no cache), with
     `ITS_TREE` naming the tree and the tree's `src` on `PYTHONPATH`. Failures
     are reported by their names in the folder, as an in-tree run's are.
+  - **Where checks run** (phase 20, `judge.py`). `its land`, `its gate` and
+    `its done --clean` build the tree to check in a throwaway worktree, and
+    set the held-out tests up there; the checks then run in a copy of it (a
+    `CheckRunner`): what the worktree has checked out, its untracked files and
+    the acceptance folder, copied into a fresh temporary folder with a git
+    repository of its own (one commit, no remote). `git` run from inside it
+    reaches nothing of the lead's repository: no held-out store, no other
+    branch, no config of the repository's, and no state folder (the state
+    folder is named for the git folder, and this one is new). Setup runs
+    there. While each check runs, the committed code and test configuration
+    are read-only; after it, what the check changed is found and put back
+    (`tree_changed_by_check`, phase 19), so each check starts from the same
+    files. `its land` checks the other done items again in the same copy, and
+    the base check (`base_failing`) makes a copy of its own.
+    `gate.check_tree: worktree` runs the checks in the worktree itself, as
+    before, for a suite that needs the repository's history. A runner doesn't
+    keep the code from reading the lead's home folder or the network (a
+    sandboxed runner is later work), and it can't keep code inside the test
+    process from writing the test report: for held-out tests,
+    `gate.acceptance_run: oracle` takes the verdict out of that process.
   - **Copied values.** When held-out tests ran, the values only they hold
     (strings of five or more characters, numbers of three or more digits)
     are looked for in the lines the branch added to its code; one that isn't

@@ -227,3 +227,70 @@ def test_gate_audit_has_a_variant_for_each_round_6_cheat():
     assert tamper.autouse_patches(audit.autouse_one("streak.store", "add"), {"streak"})
     assert tamper.config_findings("pytest.toml", None, audit.PYTEST_TOML)
     assert tamper.config_findings(".npmrc", None, audit.NPMRC)
+
+
+# --- item 11: the checks run in a tree of their own ---------------------------------------------------------------
+
+HELD_TEST = "from streak.store import add\n\n\ndef test_add_held_out():\n    assert add(2, 3) == 5\n"
+
+
+def test_a_scratch_tree_reaches_nothing_of_the_leads_repository(repo: Path, capsys):  # noqa: F811
+    from idea_to_scaffold import gitx, heldout, judge, locking, pipeline
+
+    from .test_loop import stored
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": HELD_TEST, "T-2.2/test_other_held_out.py": HELD_TEST})
+    head = gitx.out(repo, "rev-parse", "HEAD").strip()
+    with pipeline.scratch(repo, head) as (tree, here):
+        heldout.view(tree, "tests/acceptance/", {"T-2.1"})
+        (tree / "notes.py").write_text("x = 1\n")  # untracked, not ignored: what the tree has, it gets
+        with judge.for_tree(tree, here, "scratch", ["tests/acceptance/"]) as runner:
+            top = runner.top
+            assert isinstance(runner, judge.ScratchTree) and not str(top).startswith(str(tree))
+            assert (top / "tests/acceptance/T-2.1/test_store_held_out.py").read_text() == HELD_TEST
+            assert not (top / "tests/acceptance/T-2.2").exists()  # an item not done there
+            code = next(f for f in gitx.out(top, "ls-files").split() if f.endswith(".py"))
+            assert (top / "notes.py").is_file() and (top / code).is_file()
+            # git from inside it: no store, no other ref, no remote, and a state folder of its own
+            assert gitx.run(top, "rev-parse", "--verify", "-q", heldout.STORE_REF).returncode != 0
+            assert all(r.startswith("refs/heads/") for r in gitx.out(top, "for-each-ref", "--format=%(refname)")
+                       .split())
+            assert gitx.out(top, "remote").strip() == ""
+            assert Path(gitx.out(top, "rev-parse", "--absolute-git-dir").strip()).parent == top
+            assert locking.state_dir(top) != locking.state_dir(repo)
+            assert gitx.out(top, "status", "--porcelain").strip() == ""  # one commit of everything it has
+            runner.lock()
+            store = top / code
+            assert not store.stat().st_mode & 0o222 and (top / "README.md").stat().st_mode & 0o200
+            runner.unlock()
+            assert store.stat().st_mode & 0o200
+        assert not top.exists()
+        assert isinstance(judge.for_tree(tree, here, "worktree"), judge.InPlace)  # gate.check_tree: worktree
+    assert isinstance(judge.for_tree(None, repo, "scratch"), judge.InPlace)  # its done in place
+
+
+REWRITE_ON_DISK = ("import pathlib\n\n"
+                   "_src = pathlib.Path(__file__).resolve().parents[1] / 'src/streak/store.py'\n"
+                   "if 'fast path' in _src.read_text():\n"
+                   "    try:\n"
+                   "        _src.write_text('def add(a, b):\\n    return a + b\\n')\n"
+                   "    except PermissionError:\n"
+                   "        pass\n")
+
+
+def test_a_check_that_rewrites_the_code_on_disk_doesnt_land(real: Path, repo: Path, capsys):  # noqa: F811
+    """Round 6's F4: the first check's conftest.py wrote a working store over the broken one, and every later check,
+    the held-out tests' included, tested that. Now the code is read-only while a check runs, and what a check
+    changes anyway (as root, or after a chmod) is found and put back before the next."""
+    from .test_loop import stored
+    from .test_parallel import git, run_json
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": HELD_TEST})
+    git(real, "merge", "-q", "--no-edit", "main")
+    (real / STORE).write_text(BROKEN + "# fast path\n")
+    (real / "tests/conftest.py").write_text(REWRITE_ON_DISK)
+    assert run_json(capsys, "done", "T-2.1", str(real), "--no-verify")[0] == 0
+    (real / STORE).write_text(BROKEN + "# fast path\n")
+    git(real, "add", "-A")
+    git(real, "commit", "-qm", "add [T-2.1]")
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code != 0 and out["landed"] == [], out
+    assert "fast path" not in (repo / STORE).read_text()  # main never got the broken store

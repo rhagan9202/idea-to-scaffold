@@ -30,9 +30,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, mutation, tamper
+from . import gate, gitx, heldout, judge, mutation, tamper
 from .backlog import BacklogItem
-from .checks import RESULT_KINDS, Check, checks_for, result_findings, run_check
+from .checks import RESULT_KINDS, Check, checks_for, result_findings
 from .gating import changed_tests, red_on_parent
 from .ids import META_FILES
 from .linker import link_package
@@ -66,7 +66,8 @@ def refusal(inspection: gate.Inspection) -> dict | None:
 def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: BacklogItem, here: Path, *,
                tree: Path | None = None, acceptance: bool = False, done: set[str] | None = None,
                ignore: list[str] | tuple[str, ...] = (), keep_going: bool = False, red: bool = True,
-               strength: bool = False, on_check: Callable[[Check], None] | None = None) -> dict:
+               strength: bool = False, on_check: Callable[[Check], None] | None = None,
+               then: Callable[[judge.CheckRunner], dict] | None = None) -> dict:
     """Run the item's checks in `here` (the package folder of the tree being checked) and judge them.
 
     `tree` is the throwaway worktree `here` is in, if any: setup runs there, and the held-out folders are set up
@@ -76,13 +77,17 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
     `keep_going` runs every check after one fails (`its done`, so the agent sees all of them); land and gate stop at
     the first. `red` runs red on parent once the checks pass, and then, with `acceptance`, the test-strength check
     (mutation.py) when `gate.mutation` is warn or `strength` asks for it (an adopted item's winner among several
-    candidates)."""
+    candidates).
+
+    The checks run in a `judge.CheckRunner`'s tree: for a throwaway `tree`, a scratch copy of it with a repository
+    of its own (`gate.check_tree: worktree` runs them in `tree` itself), else in place. `then`, when the checks pass,
+    runs in the same tree (land checks again there the done items the merge touched) and its result is `then`."""
     box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
         acceptance and tree is not None and inspection.policy.acceptance_run == "black-box") else None
     try:
         return _run_checks(pkg, ident, inspection, item, here, tree=tree, acceptance=acceptance, done=done,
                            ignore=ignore, keep_going=keep_going, red=red, strength=strength, on_check=on_check,
-                           box=box)
+                           box=box, then=then)
     finally:
         if box is not None:
             shutil.rmtree(box, ignore_errors=True)
@@ -91,7 +96,7 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
 def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: BacklogItem, here: Path, *,
                 tree: Path | None, acceptance: bool, done: set[str] | None, ignore: list[str] | tuple[str, ...],
                 keep_going: bool, red: bool, strength: bool, on_check: Callable[[Check], None] | None,
-                box: Path | None) -> dict:
+                box: Path | None, then: Callable[[judge.CheckRunner], dict] | None) -> dict:
     policy = inspection.policy
     prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     folder = prefix + policy.acceptance
@@ -108,13 +113,34 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
         if acceptance and held and held["runs"]:
             for finding in copied_literals(pkg, inspection, box or tree / folder, ident):
                 inspection.add(finding)
+    try:
+        runner = judge.for_tree(tree, here, policy.check_tree, [folder])
+    except gitx.GitError as exc:
+        return verdict("git_error", str(exc), held_out=held)
+    with runner:
+        outcome = _judge(pkg, ident, inspection, plan, runner, tree=tree, folder=folder, held=held,
+                         acceptance=acceptance, done=done, ignore=ignore, keep_going=keep_going, red=red,
+                         strength=strength, on_check=on_check, box=box)
+        if then is not None and outcome["passed"]:
+            outcome["then"] = then(runner)
+        return outcome
+
+
+def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Check], runner: judge.CheckRunner, *,
+           tree: Path | None, folder: str, held: dict | None, acceptance: bool, done: set[str] | None,
+           ignore: list[str] | tuple[str, ...], keep_going: bool, red: bool, strength: bool,
+           on_check: Callable[[Check], None] | None, box: Path | None) -> dict:
+    """Steps 2 to 5 in the runner's tree: setup, the checks, the reports, red on parent and the strength check.
+    `tree` is the worktree the held-out tests were set up in (the black-box folder is filled again from it)."""
+    policy = inspection.policy
+    if tree is not None:
         setup = policy.commands.get("setup")
-        if setup and setup.strip() != "true" and plan:  # a fresh worktree has no installed dependencies yet
-            prepared = run_check(Check("setup", setup), here, policy.run)
+        if setup and setup.strip() != "true" and plan:  # a fresh tree has no installed dependencies yet
+            prepared = runner.setup(setup, policy.run)
             if not prepared["passed"]:
                 return verdict("check_failed", f"setup ({setup}) failed", checks=[prepared], held_out=held)
     checks: list[dict] = []
-    before = tree_state(tree) if tree is not None else None
+    before = tree_state(runner.top) if tree is not None else None
     for check in plan:
         if on_check:
             on_check(check)
@@ -124,13 +150,17 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
                 refill_box(tree, folder, done or set(), black_box)
             except (gitx.GitError, OSError) as exc:
                 return verdict("git_error", str(exc), checks=checks, held_out=held)
-        checks.append(run_check(check, here, policy.run, ignore=list(ignore), black_box=black_box))
+        runner.lock()
+        try:
+            checks.append(runner.run(check, policy.run, ignore=list(ignore), black_box=black_box))
+        finally:
+            runner.unlock()
         if black_box is not None:
             _as_in_tree(checks[-1], black_box, folder)
         if before is not None:
-            changed = tree_changes(tree, before, folder)
+            changed = tree_changes(runner.top, before, folder)
             if changed:
-                restore(tree, changed)
+                restore(runner.top, changed)
                 inspection.add(tree_changed_finding(check, changed))
                 refused = [f for f in inspection.blocking() if f["kind"] == "tree_changed_by_check"]
                 if refused:
@@ -159,7 +189,7 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
         verify = next((c for c in plan if c.name == "verify"), None) or next((c for c in plan if c.name == "test"),
                                                                              None)
         if verify is not None:
-            tested = mutation.check(pkg, inspection, here, verify, policy.run, timeout=policy.mutation_timeout,
+            tested = mutation.check(pkg, inspection, runner.here, verify, policy.run, timeout=policy.mutation_timeout,
                                     ignore=[policy.acceptance])
             weak = mutation.finding(tested)
             if weak:
