@@ -15,7 +15,7 @@ jobs:
       - run: ruff check src tests
   test:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -39,7 +39,9 @@ jobs:
           node-version: "22"
       - run: pip install -e '.[dev]'
       # A test stuck for two minutes prints every thread's stack, so a hang shows where it is. The tests read and
-      # write files in the platform's default encoding; `its` itself always names UTF-8.
-      - run: pytest -q -rfE -o faulthandler_timeout=120
+      # write files in the platform's default encoding; `its` itself always names UTF-8. The tests spawn git,
+      # pytest and node by the thousand, which is slow on Windows (about 30 minutes in one process), so they run
+      # on every core.
+      - run: pytest -q -rfE -n auto -o faulthandler_timeout=120
         env:
           PYTHONUTF8: "1"

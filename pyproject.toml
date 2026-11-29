@@ -8,7 +8,7 @@ license = "MIT"
 dependencies = ["PyYAML>=6"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "pytest-xdist>=3.5", "ruff>=0.6"]
 
 [project.scripts]
 its = "idea_to_scaffold.cli:main"

@@ -191,7 +191,7 @@ tests/                                  end-to-end tests
 ```bash
 pip install -e '.[dev]'
 ruff check src tests
-pytest
+pytest -n auto     # on every core (pytest-xdist); plain `pytest` works too, slower
 ```
 
 CI runs lint, and the tests on Linux (Python 3.10 to 3.13), macOS (3.12) and Windows (3.10 and 3.12). `its` supports all three.
