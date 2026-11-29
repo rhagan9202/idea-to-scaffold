@@ -214,3 +214,62 @@ def test_the_trusted_workflow_names_the_checks_protect_requires_and_requires_the
     flow = yaml.safe_load(text)
     assert [job["name"] for job in flow["jobs"].values()] == list(protect.CHECKS)
     assert flow["env"]["ITS_SANDBOX"] == "require" and text.count("apparmor_restrict_unprivileged_userns=0") == 2
+
+
+@needs_sandbox
+def test_loopback_works_in_the_sandbox_without_iproute2(tmp_path: Path, monkeypatch):
+    import sys
+
+    from idea_to_scaffold.checks import Check, run_check
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent))  # no `ip` to fall back on
+    serve = ("import socket\ns = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen()\n"
+             "c = socket.create_connection(s.getsockname(), timeout=2); print('loopback: ok')\n")
+    (tmp_path / "serve.py").write_text(serve)
+    out = run_check(Check("test", f"'{sys.executable}' serve.py; exit 1"), tmp_path, sandbox=sandbox.Sandbox("auto", []))
+    assert out["sandbox"] == "on" and "loopback: ok" in out["output"], out
+
+
+def test_gate_sandbox_is_read_in_any_case_and_a_misspelling_fails_closed():
+    assert [sandbox.parse(v) for v in (None, "auto", "Require", "OFF", False, "required", "yes")] == [
+        "auto", "auto", "require", "off", "off", "require", "require"]
+
+
+def test_require_holds_for_checks_run_in_the_merge_worktree(tmp_path: Path, monkeypatch):
+    from idea_to_scaffold import judge
+    from idea_to_scaffold.checks import Check
+
+    from .test_parallel import git
+    git(tmp_path, "init", "-q")
+    monkeypatch.setattr(sandbox, "available", lambda: False)
+    runner = judge.for_tree(tmp_path, tmp_path, "worktree", sandbox_mode="require")
+    out = runner.run(Check("verify", "exit 0"))
+    assert not out["passed"] and "sandbox is required" in out["output"], out
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="the stand-in gh is a shell script")
+def test_protect_ties_an_existing_check_to_actions_and_adds_the_first_required_checks(repo: Path, capsys,  # noqa: F811
+                                                                                      fake_gh):
+    import json
+
+    from .test_parallel import run_json
+    log, state = fake_gh
+    state.write_text(json.dumps({"required_status_checks": {"strict": False, "checks": [
+        {"context": "build", "app_id": None}, {"context": "its gate: changes", "app_id": None},
+        {"context": "its gate: held-out", "app_id": 15368}]}}))
+    code, out = run_json(capsys, "protect", str(repo))
+    assert code == 0 and out["added"] == ["its gate: changes"], out  # from any source: a status could stand in
+    body = json.loads(log.read_text().split("required_status_checks --input -\n")[1].splitlines()[0])
+    assert body["checks"] == [{"context": "build"}, {"context": "its gate: changes", "app_id": 15368},
+                              {"context": "its gate: held-out", "app_id": 15368}]  # no app_id: null sent
+    log.write_text("")
+    state.write_text(json.dumps({"required_status_checks": None, "enforce_admins": {"enabled": True},
+                                 "required_pull_request_reviews": {"required_approving_review_count": 1,
+                                                                   "url": "x"},
+                                 "required_linear_history": {"enabled": True}}))
+    code, out = run_json(capsys, "protect", str(repo))
+    assert code == 0 and out["added"] == ["its gate: changes", "its gate: held-out"], out
+    body = json.loads(log.read_text().split("protection --input -\n")[1].splitlines()[0])
+    assert body["enforce_admins"] is True and body["required_linear_history"] is True
+    assert body["required_pull_request_reviews"] == {"required_approving_review_count": 1}
+    assert [c["context"] for c in body["required_status_checks"]["checks"]] == ["its gate: changes",
+                                                                                 "its gate: held-out"]

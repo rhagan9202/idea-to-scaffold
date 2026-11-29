@@ -4,7 +4,8 @@
 change it, but GitHub lets a pull request merge without it unless its checks are required. This sets them on the
 integration branch's protection with the GitHub CLI: `its gate: changes` and `its gate: held-out`, each tied to the
 GitHub Actions app (`app_id` 15368), so another app or a commit status of the same name can't stand in for them.
-An existing protection keeps everything else: only its required checks change, the two added to the ones it had.
+An existing protection keeps everything else: only its required checks change, the two added to the ones it had (or
+tied to GitHub Actions, when they were there from any source).
 
 It needs `gh` signed in as someone with admin rights on the repository, and branch protection, which GitHub offers
 on public repositories and, for private ones, on paid plans (Pro, Team, Enterprise): GitHub's refusal is passed on.
@@ -58,6 +59,56 @@ def repository(root: Path, repo: str | None) -> str:
     return proc.stdout.strip()
 
 
+def _check(context: str, app_id: object) -> dict:
+    """A required check as GitHub takes it: an `app_id` only when it names one (null is "any source", left out)."""
+    return {"context": context, **({"app_id": app_id} if isinstance(app_id, int) else {})}
+
+
+def _merged(existing: list[dict]) -> tuple[list[dict], list[str]]:
+    """The branch's required checks with `CHECKS` tied to GitHub Actions, and which of them that changed: one that
+    was missing, or was there from any source or another app (a commit status of that name could pass it)."""
+    checks: list[dict] = []
+    changed: list[str] = []
+    for c in existing:
+        context = str(c.get("context", ""))
+        if context in CHECKS:
+            if c.get("app_id") != ACTIONS_APP:
+                changed.append(context)
+            checks.append(_check(context, ACTIONS_APP))
+        elif context:
+            checks.append(_check(context, c.get("app_id")))
+    for context in CHECKS:
+        if context not in {c["context"] for c in checks}:
+            checks.append(_check(context, ACTIONS_APP))
+            changed.append(context)
+    return checks, [c for c in CHECKS if c in changed]
+
+
+def _enabled(existing: dict, key: str) -> bool:
+    value = existing.get(key)
+    return bool(value.get("enabled")) if isinstance(value, dict) else False
+
+
+def _carried(existing: dict) -> dict:
+    """The rest of a branch's protection, as read, in the shape GitHub takes it back (a PUT replaces it all)."""
+    reviews = existing.get("required_pull_request_reviews")
+    if isinstance(reviews, dict):
+        reviews = {k: reviews[k] for k in ("dismiss_stale_reviews", "require_code_owner_reviews",
+                                           "required_approving_review_count", "require_last_push_approval")
+                   if k in reviews}
+    restrictions = existing.get("restrictions")
+    if isinstance(restrictions, dict):
+        restrictions = {kind: [e.get("slug") if kind != "users" else e.get("login") for e in restrictions.get(kind) or []]
+                        for kind in ("users", "teams", "apps")}
+    body = {"enforce_admins": _enabled(existing, "enforce_admins"), "required_pull_request_reviews": reviews,
+            "restrictions": restrictions if isinstance(restrictions, dict) else None}
+    for key in ("required_linear_history", "allow_force_pushes", "allow_deletions", "block_creations",
+                "required_conversation_resolution", "lock_branch", "allow_fork_syncing"):
+        if key in existing:
+            body[key] = _enabled(existing, key)
+    return body
+
+
 def protect(pkg: Package, *, repo: str | None = None, branch: str | None = None, dry_run: bool = False) -> dict:
     """Require `CHECKS` on `branch` (default: the integration branch) of `repo`. Returns what was set: `repo`,
     `branch`, `checks` (all the branch's required checks after), `added`, and `created` when the branch had no
@@ -71,18 +122,20 @@ def protect(pkg: Package, *, repo: str | None = None, branch: str | None = None,
     wanted = [{"context": c, "app_id": ACTIONS_APP} for c in CHECKS]
     out = {"repo": name, "branch": branch, "dry_run": dry_run}
     if current.returncode == 0:
-        had = (json.loads(current.stdout or "{}").get("required_status_checks") or {})
-        checks = [{"context": c["context"], "app_id": c.get("app_id")} for c in had.get("checks") or []]
-        known = {c["context"] for c in checks}
-        added = [c for c in wanted if c["context"] not in known]
-        checks += added
-        body = {"strict": bool(had.get("strict")), "checks": checks}
-        out.update(created=False, added=[c["context"] for c in added], checks=[c["context"] for c in checks])
-        if added and not dry_run:
+        existing = json.loads(current.stdout or "{}")
+        had = existing.get("required_status_checks")
+        checks, added = _merged((had or {}).get("checks") or [])
+        out.update(created=False, added=added, checks=[c["context"] for c in checks])
+        if not added or dry_run:
+            return out
+        if had is None:  # protected, but with no required checks: GitHub has no endpoint to add the first one
+            body = {**_carried(existing), "required_status_checks": {"strict": False, "checks": checks}}
+            proc = _gh(pkg.root, "api", "-X", "PUT", path, "--input", "-", body=json.dumps(body))
+        else:
             proc = _gh(pkg.root, "api", "-X", "PATCH", f"{path}/required_status_checks", "--input", "-",
-                       body=json.dumps(body))
-            if proc.returncode != 0:
-                raise _fail(proc, f"setting the required checks on {name} {branch}")
+                       body=json.dumps({"strict": bool(had.get("strict")), "checks": checks}))
+        if proc.returncode != 0:
+            raise _fail(proc, f"setting the required checks on {name} {branch}")
         return out
     if "Branch not protected" not in (current.stderr + current.stdout):
         raise _fail(current, f"reading {name} {branch}'s protection")

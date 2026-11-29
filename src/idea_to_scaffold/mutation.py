@@ -216,7 +216,8 @@ def _clear_bytecode(path: Path) -> None:
 
 
 def check(pkg: Package, inspection: gate.Inspection, here: Path, verify: Check, settings: Settings, *,
-          timeout: float = DEFAULT_TIMEOUT, ignore: list[str] = (), sandbox: Sandbox | None = None) -> dict | None:
+          timeout: float = DEFAULT_TIMEOUT, ignore: list[str] = (), sandbox: Sandbox | None = None,
+          hide: list[Path] = ()) -> dict | None:
     """Run `verify` in the tree `here` once for each mutant of the changed lines, within `timeout` seconds in
     all, leaving out the `ignore` paths (the held-out tests). Returns the result, or None with no mutant to try."""
     mutants = mutants_for(pkg, inspection, here)
@@ -235,7 +236,7 @@ def check(pkg: Package, inspection: gate.Inspection, here: Path, verify: Check, 
             target.write_text(mutant.text, encoding="utf-8", newline="")
             _clear_bytecode(target)
             result = run_check(verify, here, Settings(settings.env, min(settings.timeout, left)), ignore=list(ignore),
-                               sandbox=sandbox)
+                               sandbox=sandbox, hide=list(hide))
         finally:
             target.write_bytes(original)
             _clear_bytecode(target)

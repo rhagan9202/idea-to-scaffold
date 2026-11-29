@@ -50,17 +50,23 @@ class CheckRunner:
         self.top = top
         self.here = here
         self.sandbox = sandbox
+        self.box: Path | None = None  # the held-out tests' black-box folder: hidden from every check but theirs
 
     def run(self, check: Check, settings: Settings | None = None, *, ignore: list[str] = (),
             black_box: Path | None = None, oracle: str | None = None, hide: list[Path] | tuple[Path, ...] = ()) -> dict:
-        """`hide`: more folders the check mustn't see, in the sandbox (the held-out tests' folder, for the checks
-        that aren't the held-out tests)."""
+        """`hide`: more folders the check mustn't see, in the sandbox; `box` is hidden from every check but the one
+        it is the black-box folder of."""
         return run_check(check, self.here, settings, ignore=list(ignore), black_box=black_box, oracle=oracle,
-                         sandbox=self.sandbox, hide=hide)
+                         sandbox=self.sandbox, hide=[*hide, *self.hidden(black_box)])
+
+    def hidden(self, black_box: Path | None = None) -> list[Path]:
+        """What a check other than the held-out one mustn't see beyond the sandbox's own list: `box`."""
+        return [self.box] if self.box is not None and black_box is None else []
 
     def setup(self, command: str, settings: Settings | None = None, hide: list[Path] | tuple[Path, ...] = ()) -> dict:
         """Setup has the network, to install dependencies, even in a sandbox without it."""
-        return run_check(Check("setup", command), self.here, settings, sandbox=self.sandbox, hide=hide, network=True)
+        return run_check(Check("setup", command), self.here, settings, sandbox=self.sandbox,
+                         hide=[*hide, *self.hidden()], network=True)
 
     def lock(self) -> None:
         """Make the tree's code read-only for the next check."""
@@ -182,8 +188,10 @@ def for_tree(tree: Path | None, here: Path, how: str = "scratch", keep: list[str
     checks run in a sandbox (`sandbox.py`, `gate.sandbox` is `sandbox_mode`, `gate.sandbox_network` is `network`)
     that hides the state folders, `tree` and the lead's repository (`lead`) and its git folder. Raises
     gitx.GitError."""
-    if tree is None or how != "scratch":
+    if tree is None:
         return InPlace(tree, here)
+    if how != "scratch":  # the merge worktree itself, linked to the lead's git folder, which its git needs
+        return InPlace(tree, here, for_lead(sandbox_mode, lead or tree, network=network, keep=[tree], git=True))
     prefix = here.resolve().relative_to(tree.resolve()).as_posix() if here.resolve() != tree.resolve() else ""
     runner = ScratchTree(tree, prefix, keep)
     runner.sandbox = for_lead(sandbox_mode, lead or tree, network=network, also=[tree], keep=[runner.folder])

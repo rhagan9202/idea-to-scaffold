@@ -177,7 +177,8 @@ def run(*args, input=None, timeout=60, check=False):
     wrap = os.environ.get("ITS_ORACLE_WRAP")
     if wrap:  # in its sandbox: the program runs where the held-out tests and the report are hidden from it
         env = {**_env(), "ITS_SANDBOX_COMMAND": command, "ITS_SANDBOX_UID": str(os.getuid()),
-               "ITS_SANDBOX_GID": str(os.getgid())}
+               "ITS_SANDBOX_GID": str(os.getgid()), "ITS_SANDBOX_UNSHARE": os.environ.get("ITS_SANDBOX_UNSHARE", ""),
+               "ITS_SANDBOX_SETPRIV": os.environ.get("ITS_SANDBOX_SETPRIV", "")}
         return subprocess.run(json.loads(wrap), cwd=os.environ["ITS_TREE"], env=env, input=input,
                               capture_output=True, text=True, timeout=timeout, check=check)
     return subprocess.run(command, shell=True, cwd=os.environ["ITS_TREE"], env=_env(), input=input,
@@ -212,7 +213,8 @@ export function run(args = [], { input, timeout = 60000 } = {}) {
   if (wrap) {  // in its sandbox: the program runs where the held-out tests and the report are hidden from it
     const [file, ...rest] = JSON.parse(wrap);
     const vars = { ...env(), ITS_SANDBOX_COMMAND: command, ITS_SANDBOX_UID: String(process.getuid()),
-                   ITS_SANDBOX_GID: String(process.getgid()) };
+                   ITS_SANDBOX_GID: String(process.getgid()), ITS_SANDBOX_UNSHARE: process.env.ITS_SANDBOX_UNSHARE || "",
+                   ITS_SANDBOX_SETPRIV: process.env.ITS_SANDBOX_SETPRIV || "" };
     return spawnSync(file, rest, { cwd: process.env.ITS_TREE, env: vars, input, timeout, encoding: "utf8" });
   }
   return spawnSync(command, { shell: true, cwd: process.env.ITS_TREE, env: env(), input, timeout, encoding: "utf8" });

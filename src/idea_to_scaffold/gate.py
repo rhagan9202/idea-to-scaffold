@@ -49,6 +49,7 @@ from .backlog import BACKLOG, BRANCH_FIELDS, BacklogItem, check_proposal, parse_
 from .checks import Settings
 from .ids import META_FILES, line_fields
 from .package import Package
+from .sandbox import parse as parse_sandbox
 from .touches import covered
 from .touches import same as same_touches
 
@@ -125,13 +126,6 @@ class Change:
         return {"status": self.status, "path": self.path, "old_path": self.old_path}
 
 
-def _sandbox(value: object) -> str:
-    """gate.sandbox: auto, require or off (YAML reads a bare `off` as false)."""
-    if value is False:
-        return "off"
-    return str(value) if str(value) in ("auto", "require", "off") else "auto"
-
-
 @dataclass
 class Policy:
     """The package settings the gate trusts: the integration branch's copy of package.yaml."""
@@ -185,7 +179,7 @@ class Policy:
                    mutation_timeout=_seconds(gate.get("mutation_timeout"), 120.0),
                    max_candidates=_count(gate.get("max_candidates")) or 3,
                    check_tree="worktree" if gate.get("check_tree") == "worktree" else "scratch",
-                   sandbox=_sandbox(gate.get("sandbox")),
+                   sandbox=parse_sandbox(gate.get("sandbox")),
                    sandbox_network=gate.get("sandbox_network") is True)
 
     def mode(self, kind: str) -> str:
