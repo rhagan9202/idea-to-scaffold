@@ -677,6 +677,8 @@ def land(out: Outcome, args: Namespace) -> None:
         print("nothing to land: no claim branch has a done item that isn't merged yet")
     if p["pushed"]:
         print(f"pushed {p['base']}")
+    if p.get("push_error"):
+        print(f"its: {p['push_error']}", file=sys.stderr)
     for ident in p["released"]:
         print(f"released the claim on {ident}")
     if p["proposals"]:

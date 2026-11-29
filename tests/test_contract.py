@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from idea_to_scaffold import contract, gate
+from idea_to_scaffold import contract, gate, pr_gate, service
 from idea_to_scaffold.contract import ERRORS, EXIT_CODES, EXIT_REFUSED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,24 +14,31 @@ SPEC = ROOT / "spec" / "WORKFLOW_SPEC.md"
 EXIT_NAMES = {name: value for name, value in vars(contract).items() if name.startswith("EXIT_") and name != "EXIT_CODES"}
 # Raises whose code isn't a literal: gate_error() returns one of gate.REFUSALS, and apply_result re-raises a
 # ResultError's code.
-COMPUTED = {"code", "exc.code"}
+COMPUTED = {"code", "exc.code", "kind"}  # kind: `its gate`'s reason, by service.GATE_ERRORS
 
 
 def _raises(cls: str) -> list[tuple[str, set[int], str]]:
     """(code, exit codes, where) for each `cls(...)` call in the source. A code that isn't a literal is the
-    unparsed expression, such as "code" or "exc.code"; a literal code is never one of those (they aren't codes)."""
+    unparsed expression, such as "code" or "exc.code"; a literal code is never one of those (they aren't codes).
+    `failed(payload, code, message, exit_code)` (service.py) is a WorkError in an outcome, so it counts as one."""
     out = []
+    names = {cls, "failed"} if cls == "WorkError" else {cls}
     for path in sorted(p for p in SRC.rglob("*.py") if "templates" not in p.relative_to(SRC).parts):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             func = getattr(node, "func", None)
-            if not isinstance(node, ast.Call) or getattr(func, "id", getattr(func, "attr", None)) != cls:
+            name = getattr(func, "id", getattr(func, "attr", None))
+            if not isinstance(node, ast.Call) or name not in names:
                 continue
-            first = node.args[0]
+            at = 1 if name == "failed" else 0
+            first = node.args[at]
             code = first.value if isinstance(first, ast.Constant) else ast.unparse(first)
             exit_node = None
+            if not isinstance(first, ast.Constant):  # a computed code: the tests below say where it comes from
+                out.append((code, set(), f"{path.name}:{node.lineno}"))
+                continue
             if cls == "WorkError":  # a ResultError has no exit code: apply_result raises it as a WorkError
-                exit_node = node.args[2] if len(node.args) > 2 else next(
+                exit_node = node.args[at + 2] if len(node.args) > at + 2 else next(
                     (k.value for k in node.keywords if k.arg == "exit_code"), None)
             if exit_node is None:  # the code's usual exit, from the registry
                 exits = {ERRORS[code].exits[0]} if code in ERRORS else {contract.EXIT_ERROR}
@@ -69,11 +76,16 @@ def test_every_raised_error_code_is_registered_with_its_exit_codes():
     for code in gate.REFUSALS:
         if ERRORS.get(code) is None or ERRORS[code].exits != (EXIT_REFUSED,):
             problems.append(f"the gate refusal {code} must be registered with exit {EXIT_REFUSED}")
+    for reason, code in service.GATE_ERRORS.items():  # what `its gate` exits with, by its reason
+        want = pr_gate.exit_code({"passed": False, "reason": reason})
+        if code not in ERRORS or want not in ERRORS[code].exits:
+            problems.append(f"its gate's {reason} is the error {code}, which must be registered with exit {want}")
     assert not problems, "\n".join(problems)
 
 
 def test_every_registered_code_is_raised_somewhere():
-    raised = {code for code, _, _ in _raises("WorkError") + _raises("ResultError")} | set(gate.REFUSALS)
+    raised = ({code for code, _, _ in _raises("WorkError") + _raises("ResultError")} | set(gate.REFUSALS)
+              | set(service.GATE_ERRORS.values()))
     assert not set(ERRORS) - raised, f"registered but never raised: {sorted(set(ERRORS) - raised)}"
 
 

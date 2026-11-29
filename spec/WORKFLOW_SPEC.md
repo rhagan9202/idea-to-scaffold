@@ -276,6 +276,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 <!-- contract:errors -->
 | Code | Exit | Meaning | Also has |
 | ---- | ---- | ------- | -------- |
+| `aborted` | 1 | `scaffold --force`: replacing the folder wasn't confirmed, so nothing changed |  |
 | `already_done` | 1 | `done`: the item is already done |  |
 | `already_started` | 1 | `start`: the item is already in progress |  |
 | `audit_missed` | 10 | `gate-audit`: the gate missed a seeded cheat, or only warned about one (unless `--allow-warn`) | `missed`, `warned` |
@@ -291,12 +292,14 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `base_untrusted` | 7 | `land`: the integration branch has commits that `its` didn't record and that aren't on the remote; a person looks, then `land --accept-base` trusts them | `integration_branch`, `commits` |
 | `behind_remote` | 1 | `start` on the integration branch: it is behind its remote copy, so its backlog is stale; pull first | `branch`, `base`, `behind` |
 | `blocked` | 4 | `start`: a dependency isn't done | `blocked_by` |
-| `check_failed` | 5 | `done`: a check failed | `checks` |
+| `check_failed` | 5 | `done`, `gate`: a check failed | `checks` |
 | `claim_branch` | 1 | `adopt`: the branch is an `its` claim branch already, which `its land` takes as it is | `branch` |
 | `claimed` | 1 | `start`, `adopt`: another branch holds the item's claim | `claim` |
+| `conflict` | 7 | `gate`: the branch conflicts with its base, so there is no merge to check |  |
 | `dependency_changes` | 12 | `done`, `gate`: the done gate refused the branch's dependency changes (`dependency_added` enforced); the lead waives them with `its waive <ID> --dependencies` | `findings`, `warnings` |
 | `dirty` | 1 | `land`, `waive`: uncommitted or staged changes are in the way |  |
 | `diverged` | 1 | `land --fetch`: the integration branch and its remote copy have diverged |  |
+| `drifted` | 8 | `drift --check`: a done item's files changed after it was verified, or it was never verified | `drifted`, `unverified` |
 | `duplicate_id` | 1 | an ID is defined more than once in the backlog | `ids` |
 | `exists` | 1 | `propose`: that proposal exists already |  |
 | `fetch_failed` | 11 | `--fetch`: fetching the remote failed | `remote` |
@@ -307,6 +310,8 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `import_failed` | 1 | `import`: the export can't be read, or conflicts with files in the package |  |
 | `incomplete` | 1 | `promote`: the item has no Done when or Touches; `start`: it has no Touches, which `gate.checks.no_touches: enforce` requires | `missing` |
 | `internal_error` | 1 | a bug in `its`; the message says what to report | `version` |
+| `invalid` | 1 | `validate`, `import`: the package has errors | `errors` |
+| `item_closed` | 12 | `gate`: the item is done or dropped on the base, so no branch can be for it |  |
 | `launch_settings_changed` | 12 | `done --result`: the headless launch files were changed during the run, so it may have had no Stop hook or sandbox; nothing was marked | `files`, `result_file` |
 | `link_outdated` | 8 | `link --check`: generated links, the index or the commands blocks are out of date | `changed` |
 | `locked` | 11 | another `its` command holds the package lock |  |
@@ -314,20 +319,23 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `no_branch` | 1 | `adopt`, `gate`, `review --branch`: there is no such branch or pull request, here or on the remote | `branch` |
 | `no_changes` | 12 | `done`: the branch changes nothing outside the planning folder, so nothing shows the item was implemented | `findings`, `warnings` |
 | `no_fork_point` | 12 | `done` on the integration branch: no start was recorded for the item, so the gate can't tell which commits are its work; `its start <ID> --force` records one |  |
+| `no_item` | 12 | `gate --require-item`: the branch names no backlog item |  |
 | `no_package` | 1 | no planning package was found |  |
 | `no_reason` | 1 | `block`, `waive`: `--reason` is missing |  |
 | `no_result` | 1 | `done --result`: the agent's run ended without a result; nothing was marked | `result_file` |
 | `no_status` | 1 | `done`: the item has no Status field |  |
+| `no_touches` | 12 | `gate`: the item has no Touches on the base, so the gate can't tell what the branch may change |  |
 | `no_waiver_group` | 1 | `waive`: name what is waived (`--test-changes`, `--outside-touches`, `--dependencies`) |  |
 | `not_empty` | 1 | `new`: the folder exists and isn't empty |  |
 | `not_found` | 1 | no such ID, or a file `its` was given can't be read | `mentioned_in` |
 | `not_git` | 1 | the command needs a git repository |  |
 | `not_integration_branch` | 1 | `land`, `renumber`: run it on the integration branch | `branch`, `integration_branch` |
+| `not_landed` | 7 | `land`: a branch ready to land didn't (`skipped` names them, and the payload says why) | `skipped` |
 | `not_on_base` | 1 | `waive`, `heldout`: run it in the main checkout, on the integration branch | `branch`, `integration_branch` |
 | `not_placeholder` | 1 | `renumber`: the ID is permanent already |  |
 | `not_utf8` | 1 | `link`: a planning file isn't valid UTF-8 text |  |
 | `not_verified` | 5 | `verify --drifted`, `verify --all`: some items failed their checks again; the rest were re-verified | `failed` |
-| `nothing_ready` | 3, 9 | `start --next`: nothing can start, and `reason` says why; exit 9 when every item is done | `reason` |
+| `nothing_ready` | 3, 9 | `next`, `start --next`: nothing can start, and `reason` says why; exit 9 when every item is done. `land`: nothing was ready to land | `reason` |
 | `nothing_to_adopt` | 1 | `adopt`: the branch has no commits the integration branch lacks | `branch` |
 | `nothing_to_retry` | 1 | `brief --retry`: the item has no failed attempt since it was started or adopted |  |
 | `nothing_to_review` | 1 | `review`: the branch only changes the backlog |  |
@@ -335,13 +343,15 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `outside_touches` | 12 | `done`, `gate`: the done gate refused the branch's scope changes (files outside Touches, or Touches changed); the lead waives them with `its waive <ID> --outside-touches` | `findings`, `warnings` |
 | `overlap` | 6 | `start`: the item may change the same files as one already running | `overlaps`, `touches_listed`, `overlapping_touches` |
 | `placeholder` | 1 | the item has a placeholder ID; `its promote` gives it a permanent one |  |
-| `push_failed` | 11 | `land --push`: the branches landed locally, but the push failed | `landed`, `skipped` |
+| `push_failed` | 11 | `land --push`: the branches landed locally, but the push failed; the payload has what landed, with `pushed: false`, and the claims stay until a push holds them | `landed` |
 | `repo_config_changed` | 7 | `land`: the repository's git config names programs or remotes that changed since `its` recorded it; a person looks, then `land --accept-base` records them | `keys` |
 | `result_mismatch` | 1 | `done --result`: the result is for another item | `result_id`, `result_file` |
+| `review_not_passed` | 5 | `review --reply`: the review didn't pass (changes requested, or inconclusive) | `outcome` |
 | `scaffold_failed` | 1 | `scaffold`: the package can't be loaded or scaffolded (not ready, or the target is in the way) |  |
 | `status_changed` | 1 | `done`: the item's status changed while its checks ran (a `block`, say), and that change is kept | `status`, `was` |
 | `test_changes` | 12 | `done`, `gate`: the done gate refused the branch's test changes (tests, test config, or how the item is verified); the lead waives them with `its waive <ID> --test-changes` | `findings`, `warnings` |
 | `too_many_candidates` | 1 | `adopt`: the item has `gate.max_candidates` candidate branches already | `candidates`, `max_candidates` |
+| `uncovered` | 1 | `validate --trace`: a Must acceptance criterion has no test that names it | `uncovered` |
 | `usage` | 2 | the command line is wrong |  |
 | `use_done` | 1 | `set-status`: an item becomes done only through `its done` or `its land`, which run the gate |  |
 | `use_waive` | 1 | an `--allow-*` flag, which is gone: the lead waives with `its waive` | `flag` |
