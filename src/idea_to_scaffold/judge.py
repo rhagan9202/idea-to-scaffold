@@ -18,8 +18,9 @@ A runner owns the tree a check runs in, and `run(check, settings, ...)` returns 
   compared with its commit, and what the check changed is put back (`tree_changed_by_check`), so every check starts
   from the same files.
 
-What a runner doesn't do: keep the check from reading the lead's home folder, or the network (a sandbox runner
-plugs in here later), or keep code in the test process from writing the test report itself. For held-out tests the
+A scratch tree's checks also run in a sandbox (`sandbox.py`, `gate.sandbox`): no network, no other process to see
+or outlive, and the lead's folders hidden. What a runner doesn't do: keep code in the test process from writing the
+test report itself. For held-out tests the
 answer to the last is `gate.acceptance_run: oracle` (`heldout.py`): the tests drive the program from outside and
 never import it. The report folder is outside the check tree, and `its` reads it after the process ends.
 """
@@ -34,6 +35,7 @@ from pathlib import Path
 
 from . import gitx, tamper
 from .checks import Check, Settings, run_check
+from .sandbox import Sandbox, for_lead
 
 TREES = ("scratch", "worktree")  # gate.check_tree: where land's and gate's checks run
 WRITE = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
@@ -44,16 +46,21 @@ class CheckRunner:
     """Runs checks in a tree it owns: `top` is the tree, `here` the package folder in it."""
     name = "runner"
 
-    def __init__(self, top: Path | None, here: Path):
+    def __init__(self, top: Path | None, here: Path, sandbox: Sandbox | None = None):
         self.top = top
         self.here = here
+        self.sandbox = sandbox
 
     def run(self, check: Check, settings: Settings | None = None, *, ignore: list[str] = (),
-            black_box: Path | None = None, oracle: str | None = None) -> dict:
-        return run_check(check, self.here, settings, ignore=list(ignore), black_box=black_box, oracle=oracle)
+            black_box: Path | None = None, oracle: str | None = None, hide: list[Path] | tuple[Path, ...] = ()) -> dict:
+        """`hide`: more folders the check mustn't see, in the sandbox (the held-out tests' folder, for the checks
+        that aren't the held-out tests)."""
+        return run_check(check, self.here, settings, ignore=list(ignore), black_box=black_box, oracle=oracle,
+                         sandbox=self.sandbox, hide=hide)
 
-    def setup(self, command: str, settings: Settings | None = None) -> dict:
-        return run_check(Check("setup", command), self.here, settings)
+    def setup(self, command: str, settings: Settings | None = None, hide: list[Path] | tuple[Path, ...] = ()) -> dict:
+        """Setup has the network, to install dependencies, even in a sandbox without it."""
+        return run_check(Check("setup", command), self.here, settings, sandbox=self.sandbox, hide=hide, network=True)
 
     def lock(self) -> None:
         """Make the tree's code read-only for the next check."""
@@ -83,10 +90,11 @@ class ScratchTree(CheckRunner):
     the copy can't be made."""
     name = "scratch"
 
-    def __init__(self, source: Path, prefix: str = "", keep: list[str] | tuple[str, ...] = ()):
+    def __init__(self, source: Path, prefix: str = "", keep: list[str] | tuple[str, ...] = (),
+                 sandbox: Sandbox | None = None):
         self.folder = Path(tempfile.mkdtemp(prefix="its-check-"))
         top = self.folder / "tree"
-        super().__init__(top, top / prefix if prefix else top)
+        super().__init__(top, top / prefix if prefix else top, sandbox)
         self.locked: list[Path] = []
         try:
             self._copy(source, top, keep)
@@ -167,11 +175,16 @@ class ScratchTree(CheckRunner):
         shutil.rmtree(self.folder, **handler)
 
 
-def for_tree(tree: Path | None, here: Path, how: str = "scratch", keep: list[str] | tuple[str, ...] = ()) -> CheckRunner:
+def for_tree(tree: Path | None, here: Path, how: str = "scratch", keep: list[str] | tuple[str, ...] = (), *,
+             lead: Path | None = None, sandbox_mode: str = "off", network: bool = False) -> CheckRunner:
     """The runner for checks in `here`: a scratch tree copied from the throwaway worktree `tree` (`how` is the
-    project's `gate.check_tree`; `keep`, repository-relative folders copied whole), else in place. Raises
+    project's `gate.check_tree`; `keep`, repository-relative folders copied whole), else in place. A scratch tree's
+    checks run in a sandbox (`sandbox.py`, `gate.sandbox` is `sandbox_mode`, `gate.sandbox_network` is `network`)
+    that hides the state folders, `tree` and the lead's repository (`lead`) and its git folder. Raises
     gitx.GitError."""
     if tree is None or how != "scratch":
         return InPlace(tree, here)
     prefix = here.resolve().relative_to(tree.resolve()).as_posix() if here.resolve() != tree.resolve() else ""
-    return ScratchTree(tree, prefix, keep)
+    runner = ScratchTree(tree, prefix, keep)
+    runner.sandbox = for_lead(sandbox_mode, lead or tree, network=network, also=[tree], keep=[runner.folder])
+    return runner

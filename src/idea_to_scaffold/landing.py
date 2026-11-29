@@ -494,7 +494,8 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
         if check.name == "acceptance" and (view is None or not view["runs"]):
             return {"name": check.name, "command": check.command, "passed": True, "exit_code": 0, "output": "",
                     "skipped": "no held-out test of an item done there"}
-        with judge.for_tree(tree, here, policy.check_tree, [folder]) as runner:
+        with judge.for_tree(tree, here, policy.check_tree, [folder], sandbox_mode=policy.sandbox,
+                                 network=policy.sandbox_network) as runner:
             if policy.commands.get("setup"):
                 setup = runner.setup(policy.commands["setup"], policy.run)
                 if not setup["passed"]:

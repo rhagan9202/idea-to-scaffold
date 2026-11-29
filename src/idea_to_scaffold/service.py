@@ -482,6 +482,15 @@ def brief(where: str | Path, ident: str, *, retry: bool = False, github: bool = 
 
 
 @_service
+def protect(where: str | Path, *, repo: str | None = None, branch: str | None = None,
+            dry_run: bool = False) -> Outcome:
+    """Make the trusted gate's two jobs required checks on the integration branch (`protect.py`)."""
+    from .protect import protect as set_protection
+    return Outcome({"schema": SCHEMA, "ok": True, **set_protection(package(where), repo=repo, branch=branch,
+                                                                    dry_run=dry_run)})
+
+
+@_service
 def gate(where: str | Path, ref: str | None = None, *, base: str | None = None, ident: str | None = None,
          require_item: bool = False, verify: bool = True, show_held_out: bool = False,
          on_check: Callable[[str, Any], None] | None = None, stage: str = "all") -> Outcome:

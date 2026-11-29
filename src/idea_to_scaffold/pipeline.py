@@ -119,7 +119,8 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
             for finding in copied_literals(pkg, inspection, box or tree / folder, ident):
                 inspection.add(finding)
     try:
-        runner = judge.for_tree(tree, here, policy.check_tree, [folder])
+        runner = judge.for_tree(tree, here, policy.check_tree, [folder], lead=pkg.root, sandbox_mode=policy.sandbox,
+                                 network=policy.sandbox_network)
     except gitx.GitError as exc:
         return verdict("git_error", str(exc), held_out=held)
     with runner:
@@ -141,7 +142,7 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
     if tree is not None:
         setup = policy.commands.get("setup")
         if setup and setup.strip() != "true" and plan:  # a fresh tree has no installed dependencies yet
-            prepared = runner.setup(setup, policy.run)
+            prepared = runner.setup(setup, policy.run, hide=[box] if box is not None else [])
             if not prepared["passed"]:
                 return verdict("check_failed", f"setup ({setup}) failed", checks=[prepared], held_out=held)
     checks: list[dict] = []
@@ -158,7 +159,8 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
         runner.lock()
         try:
             checks.append(runner.run(check, policy.run, ignore=list(ignore), black_box=black_box,
-                                     oracle=oracle_entry(policy) if black_box is not None else None))
+                                     oracle=oracle_entry(policy) if black_box is not None else None,
+                                     hide=[box] if box is not None and black_box is None else []))
         finally:
             runner.unlock()
         if black_box is not None:
@@ -196,7 +198,7 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
                                                                              None)
         if verify is not None:
             tested = mutation.check(pkg, inspection, runner.here, verify, policy.run, timeout=policy.mutation_timeout,
-                                    ignore=[policy.acceptance])
+                                    ignore=[policy.acceptance], sandbox=runner.sandbox)
             weak = mutation.finding(tested)
             if weak:
                 inspection.add(weak)

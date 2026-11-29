@@ -231,6 +231,11 @@ def cmd_gate(args: Namespace) -> int:
                                            on_check=_announce_item(args)), render.gate)
 
 
+def cmd_protect(args: Namespace) -> int:
+    return _run(args, lambda: service.protect(args.dir, repo=args.repo, branch=args.branch, dry_run=args.dry_run),
+                render.protect)
+
+
 def cmd_land(args: Namespace) -> int:
     return _run(args, lambda: service.land(args.dir, args.ids, verify=not args.no_verify, fetch=args.fetch,
                                            push=args.push, release=args.release, dry_run=args.dry_run,

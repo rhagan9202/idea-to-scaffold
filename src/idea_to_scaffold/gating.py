@@ -17,6 +17,7 @@ from .contract import (
     WorkError,
 )
 from .package import Package
+from .sandbox import for_lead
 from .view import integration_branch, remote_of
 
 
@@ -60,13 +61,14 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8", newline="\n")
         here = tree / prefix if prefix else tree
+        box = for_lead(policy.sandbox, pkg.root, network=policy.sandbox_network, keep=[tree])
         setup = policy.commands.get("setup")
         if setup and setup.strip() != "true":
-            prepared = run_check(Check("setup", setup), here, policy.run)
+            prepared = run_check(Check("setup", setup), here, policy.run, sandbox=box, network=True)
             if not prepared["passed"]:
                 return {"ran": False, "reason": "setup failed on the parent", "files": [c.path for c in tests],
                         "command": command}
-        result = run_check(Check("verify", command), here, policy.run)
+        result = run_check(Check("verify", command), here, policy.run, sandbox=box)
     except gate.GateError as exc:
         return {"ran": False, "reason": str(exc), "files": [c.path for c in tests]}
     finally:
