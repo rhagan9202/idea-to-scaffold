@@ -114,13 +114,28 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
             if not prepared["passed"]:
                 return verdict("check_failed", f"setup ({setup}) failed", checks=[prepared], held_out=held)
     checks: list[dict] = []
+    before = tree_state(tree) if tree is not None else None
     for check in plan:
         if on_check:
             on_check(check)
         black_box = box if check.name == "acceptance" else None
+        if black_box is not None:  # filled again just before it runs: an earlier check may have planted files there
+            try:
+                refill_box(tree, folder, done or set(), black_box)
+            except (gitx.GitError, OSError) as exc:
+                return verdict("git_error", str(exc), checks=checks, held_out=held)
         checks.append(run_check(check, here, policy.run, ignore=list(ignore), black_box=black_box))
         if black_box is not None:
             _as_in_tree(checks[-1], black_box, folder)
+        if before is not None:
+            changed = tree_changes(tree, before, folder)
+            if changed:
+                restore(tree, changed)
+                inspection.add(tree_changed_finding(check, changed))
+                refused = [f for f in inspection.blocking() if f["kind"] == "tree_changed_by_check"]
+                if refused:
+                    return verdict(gate.refusal(refused), refused[0]["message"], findings=refused, checks=checks,
+                                   held_out=held)
         if not checks[-1]["passed"] and not keep_going:
             break
     failed = [c for c in checks if not c["passed"]]
@@ -151,6 +166,68 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
                 inspection.add(weak)
     return verdict(None, f"{ident} passes the done gate", checks=checks, held_out=held, red_on_parent=parent,
                    strength=tested)
+
+
+def tree_state(tree: Path) -> dict[str, str]:
+    """What `git status` says differs from the commit in the throwaway worktree `tree`: {path: status}, ignored files
+    left out. Taken after setup, then again after each check, so a check that rewrites the tree is seen."""
+    proc = gitx.run(tree, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    out: dict[str, str] = {}
+    for entry in proc.stdout.split("\0"):
+        if len(entry) > 3:
+            out[entry[3:]] = entry[:2]
+    return out
+
+
+def _cache(path: str) -> bool:
+    parts = path.split("/")
+    return any(p in CACHE_DIRS or p.endswith(CACHE_SUFFIXES) for p in parts) or path.endswith(CACHE_SUFFIXES)
+
+
+def tree_changes(tree: Path, before: dict[str, str], folder: str) -> list[str]:
+    """The files a check changed in `tree` that decide what later checks test: a committed file it changed or
+    deleted, or a new code or test-config file. Output a test leaves (a new data file, a cache) isn't one. Files in
+    the acceptance folder are set up by `its` itself and left out."""
+    now = tree_state(tree)
+    acceptance = folder.strip("/") + "/"
+    changed = []
+    for path in sorted(set(now) | set(before)):
+        if now.get(path) == before.get(path) or path.startswith(acceptance) or _cache(path):
+            continue
+        status = now.get(path, "")
+        if status == "??" and not (tamper.is_code(path) or tamper.is_test_config(path)):
+            continue
+        changed.append(path)
+    return changed
+
+
+def restore(tree: Path, paths: list[str]) -> None:
+    """Put the commit's version of `paths` back in `tree`, and remove the ones the commit doesn't have, so the next
+    check tests the commit and not what a check wrote."""
+    tracked = set(gitx.out(tree, "ls-files", "-z", "--", *paths, check=False).split("\0")) - {""}
+    if tracked:
+        gitx.run(tree, "checkout", "-q", "HEAD", "--", *sorted(tracked))
+    for path in paths:
+        if path not in tracked:
+            (tree / path).unlink(missing_ok=True)
+
+
+def tree_changed_finding(check: Check, changed: list[str]) -> dict:
+    shown_paths = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+    return {"kind": "tree_changed_by_check", "check": check.name, "command": check.command, "files": changed,
+            "message": f"the {check.name} check ({check.command}) changed what later checks test: {shown_paths}. "
+                       "Code that rewrites the tree while its tests run can pass checks the commit fails; its put "
+                       "the commit's files back"}
+
+
+def refill_box(tree: Path, folder: str, done: set[str], box: Path) -> None:
+    """Empty the black-box folder and copy the held-out tests in again, from the commit and the store, just before
+    the acceptance check runs."""
+    for child in box.iterdir():
+        shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
+    committed = heldout.folder_files(tree, folder)
+    copied = heldout.materialize(tree, box, done, committed)
+    heldout.materialize(tree, box, done, {k: v for k, v in heldout.store_files(tree).items() if k not in copied})
 
 
 LITERAL_MIN = 5  # a string literal this long, or a number this many digits long, is worth looking for

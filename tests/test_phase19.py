@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from .test_landing import git_identity, remote, repo  # noqa: F401 - fixtures
-from .test_loop import NEEDS, finish, stored
-from .test_parallel import run_json
+from .test_loop import NEEDS, finish, manifest, stored
+from .test_parallel import git, run_json
+from .test_results import BROKEN, STORE, real  # noqa: F401
 
 
 def test_an_items_own_stored_held_out_failure_is_the_items_not_mains(repo: Path, capsys):  # noqa: F811
@@ -39,3 +41,54 @@ def test_status_watch_runs_without_json(repo: Path, capsys, monkeypatch):  # noq
     assert main(["status", str(repo), "--watch", "--interval", "1"]) == 0
     out = capsys.readouterr().out
     assert "watching every 1 s" in out
+
+
+HELD = {"T-2.1/test_store_held_out.py": "from streak.store import add\n\n\ndef test_add_held_out():\n"
+                                         "    assert add(2, 3) == 5\n"}
+REWRITE_ON_DISK = ("import pathlib\n\n"
+                   "_src = pathlib.Path(__file__).resolve().parents[1] / 'src/streak/store.py'\n"
+                   "if 'fast path' in _src.read_text():\n"
+                   "    _src.write_text('def add(a, b):\\n    return a + b\\n')\n")
+
+
+def test_a_check_that_rewrites_the_tree_is_refused_and_the_tree_put_back(real: Path, repo: Path, remote: Path,  # noqa: F811
+                                                                         capsys):
+    """Round 6 F4: a conftest.py loaded by Verify wrote a working store over the broken one on disk, and every later
+    check, the black-box held-out run included, tested that copy. Main got the broken commit."""
+    manifest(repo, acceptance=f"'{sys.executable}' -m pytest -q {{held_out}}", acceptance_run="black-box")
+    git(repo, "push", "-q", "origin", "main")
+    stored(repo, capsys, HELD)
+    git(real, "merge", "-q", "--no-edit", "main")
+    (real / STORE).write_text(BROKEN + "# fast path\n")
+    (real / "tests/conftest.py").write_text(REWRITE_ON_DISK)
+    run_json(capsys, "done", "T-2.1", str(real))
+    (real / STORE).write_text(BROKEN + "# fast path\n")  # done's run in place rewrote the agent's copy
+    git(real, "add", "-A")
+    git(real, "commit", "-qm", "add [T-2.1]")
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code == 7 and out["landed"] == [], out
+    skip = out["skipped"][0]
+    assert skip["reason"] == "test_changes", skip
+    assert [f["kind"] for f in skip["findings"]] == ["tree_changed_by_check"], skip
+    assert skip["findings"][0]["files"] == [STORE], skip
+    assert "NotImplementedError" in (repo / STORE).read_text()  # main is untouched: nothing landed
+
+
+def test_output_a_test_writes_is_not_a_tree_change(tmp_path: Path):
+    from idea_to_scaffold import pipeline
+
+    git(tmp_path, "init", "-q")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.py").write_text("x = 1\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a")
+    before = pipeline.tree_state(tmp_path)
+    (tmp_path / "out.csv").write_text("a,b\n")
+    (tmp_path / "src/__pycache__").mkdir()
+    (tmp_path / "src/__pycache__/a.cpython-313.pyc").write_bytes(b"")
+    assert pipeline.tree_changes(tmp_path, before, "tests/acceptance/") == []
+    (tmp_path / "src/a.py").write_text("x = 2\n")
+    (tmp_path / "src/b.py").write_text("y = 1\n")
+    assert pipeline.tree_changes(tmp_path, before, "tests/acceptance/") == ["src/a.py", "src/b.py"]
+    pipeline.restore(tmp_path, ["src/a.py", "src/b.py"])
+    assert (tmp_path / "src/a.py").read_text() == "x = 1\n" and not (tmp_path / "src/b.py").exists()
