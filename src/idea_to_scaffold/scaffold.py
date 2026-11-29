@@ -20,6 +20,9 @@ GATE_BLOCK = (
     "# projects. Set one to warn (reported, never refusing) if it misfires on honest work here.\n"
     "gate:\n  checks:\n" + "".join(f"    {kind}: warn  # {SCAFFOLD_WARN[kind]}\n" if kind in SCAFFOLD_WARN
                                    else f"    {kind}: enforce\n" for kind in sorted(DEFAULT_MODES))
+    + "  # The test-strength check: land and gate try small wrong versions of the lines a branch changed, and note\n"
+    "  # (never refuse) the ones the item's Verify doesn't catch. off turns it off; mutation_timeout caps it.\n"
+    "  mutation: warn\n  mutation_timeout: 120\n"
 )
 
 ITS_REPO = "https://github.com/rhagan9202/idea-to-scaffold"  # where scaffolded CI installs `its` from

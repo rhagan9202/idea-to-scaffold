@@ -353,7 +353,11 @@ def manifest(repo: Path, **gate: str) -> None:  # noqa: F811
     command = gate.pop("acceptance", ACCEPTANCE)
     text = text.replace("commands:\n", f"commands:\n  acceptance: {json.dumps(command)}\n", 1)
     if gate:
-        text += "gate:\n" + "".join(f"  {k}: {json.dumps(v)}\n" for k, v in gate.items())
+        text = "".join(ln for ln in text.splitlines(keepends=True)
+                       if not any(ln.startswith(f"  {k}: ") for k in gate))  # set once, under gate:
+        settings = "".join(f"  {k}: {json.dumps(v)}\n" for k, v in gate.items())
+        text = text.replace("\ngate:\n", "\ngate:\n" + settings, 1) if "\ngate:\n" in text else \
+            text + "gate:\n" + settings
     path.write_text(text)
     git(repo, "commit", "-qam", "acceptance settings")
 

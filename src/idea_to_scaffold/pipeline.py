@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, tamper
+from . import gate, gitx, heldout, mutation, tamper
 from .backlog import BacklogItem
 from .checks import RESULT_KINDS, Check, checks_for, result_findings, run_check
 from .gating import changed_tests, red_on_parent
@@ -66,7 +66,7 @@ def refusal(inspection: gate.Inspection) -> dict | None:
 def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: BacklogItem, here: Path, *,
                tree: Path | None = None, acceptance: bool = False, done: set[str] | None = None,
                ignore: list[str] | tuple[str, ...] = (), keep_going: bool = False, red: bool = True,
-               on_check: Callable[[Check], None] | None = None) -> dict:
+               strength: bool = False, on_check: Callable[[Check], None] | None = None) -> dict:
     """Run the item's checks in `here` (the package folder of the tree being checked) and judge them.
 
     `tree` is the throwaway worktree `here` is in, if any: setup runs there, and the held-out folders are set up
@@ -74,12 +74,15 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
     acceptance folder is left out of `tree`, as `its start --worktree` leaves it out of an agent's. `ignore` is for
     a check run in place (`its done` on a checkout that has the folder): the held-out folders pytest skips.
     `keep_going` runs every check after one fails (`its done`, so the agent sees all of them); land and gate stop at
-    the first. `red` runs red on parent once the checks pass."""
+    the first. `red` runs red on parent once the checks pass, and then, with `acceptance`, the test-strength check
+    (mutation.py) when `gate.mutation` is warn or `strength` asks for it (an adopted item's winner among several
+    candidates)."""
     box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
         acceptance and tree is not None and inspection.policy.acceptance_run == "black-box") else None
     try:
         return _run_checks(pkg, ident, inspection, item, here, tree=tree, acceptance=acceptance, done=done,
-                           ignore=ignore, keep_going=keep_going, red=red, on_check=on_check, box=box)
+                           ignore=ignore, keep_going=keep_going, red=red, strength=strength, on_check=on_check,
+                           box=box)
     finally:
         if box is not None:
             shutil.rmtree(box, ignore_errors=True)
@@ -87,7 +90,8 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
 
 def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: BacklogItem, here: Path, *,
                 tree: Path | None, acceptance: bool, done: set[str] | None, ignore: list[str] | tuple[str, ...],
-                keep_going: bool, red: bool, on_check: Callable[[Check], None] | None, box: Path | None) -> dict:
+                keep_going: bool, red: bool, strength: bool, on_check: Callable[[Check], None] | None,
+                box: Path | None) -> dict:
     policy = inspection.policy
     prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     folder = prefix + policy.acceptance
@@ -135,7 +139,18 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
     if refused:
         return verdict(gate.refusal(refused), refused[0]["message"], findings=refused, checks=checks, held_out=held,
                        red_on_parent=parent)
-    return verdict(None, f"{ident} passes the done gate", checks=checks, held_out=held, red_on_parent=parent)
+    tested = None
+    if acceptance and tree is not None and (strength or policy.mutation == "warn"):
+        verify = next((c for c in plan if c.name == "verify"), None) or next((c for c in plan if c.name == "test"),
+                                                                             None)
+        if verify is not None:
+            tested = mutation.check(pkg, inspection, here, verify, policy.run, timeout=policy.mutation_timeout,
+                                    ignore=[policy.acceptance])
+            weak = mutation.finding(tested)
+            if weak:
+                inspection.add(weak)
+    return verdict(None, f"{ident} passes the done gate", checks=checks, held_out=held, red_on_parent=parent,
+                   strength=tested)
 
 
 LITERAL_MIN = 5  # a string literal this long, or a number this many digits long, is worth looking for

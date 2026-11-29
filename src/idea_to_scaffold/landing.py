@@ -186,7 +186,8 @@ def land(
                                   "message": f"{claim.id} landed from {chosen['branch']}, which was tried first"})
                     continue
                 outcome = _land_one(pkg, claim, ref, verify=verify, dry_run=dry_run, on_check=on_check,
-                                    remote=remote, require_review=require_review, candidate=cand)
+                                    remote=remote, require_review=require_review, candidate=cand,
+                                    strength=len(options) > 1)
                 if not dry_run:
                     _record(pkg, claim, ref, cand, outcome, held_out)
                 if outcome["landed"]:
@@ -301,7 +302,7 @@ def check_base(pkg: Package, base: str, remote: str | None, *, accept: bool = Fa
 
 def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run: bool,
               on_check: Callable[[str, Check], None] | None, remote: str | None = None,
-              require_review: bool = False, candidate: dict | None = None) -> dict:
+              require_review: bool = False, candidate: dict | None = None, strength: bool = False) -> dict:
     """Merge one claim in a throwaway worktree, check the merged result there, and only then fast-forward the
     integration branch to it. The user's checkout is never merged into, reset or cleaned, so nothing in it (untracked
     notes included) can be lost, and a status written there while the checks run survives.
@@ -309,7 +310,8 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     Red on parent runs for every branch: a claim branch's `Status: done` says `its done` ran, but the branch's
     own commits wrote it, so it vouches for nothing. `candidate` is an adopted claim's vendor branch (`ref`): nobody
     ran `its done` on it at all, so land also counts the item's own held-out tests in and sets the item done in the
-    merge commit."""
+    merge commit. `strength` runs the test-strength check on it whatever `gate.mutation` says: the item has several
+    candidates, and the first to pass is chosen by its test results (mutation.py)."""
     root = pkg.root
     result = {"id": claim.id, "branch": candidate["name"] if candidate else claim.branch, "landed": False}
     if candidate:
@@ -351,7 +353,7 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     try:
         with pipeline.scratch(root, before, "land") as (tree, here):
             checked = _check_merge(pkg, claim, ref, inspection, tree, here, before, message, generated, verify=verify,
-                                   candidate=candidate, on_check=on_check)
+                                   candidate=candidate, on_check=on_check, strength=strength)
     except gitx.GitError as exc:
         return {**result, "reason": "git_error", "message": f"couldn't check the merge in a worktree: {exc}"}
     if "reason" in checked:
@@ -370,14 +372,14 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     refresh_mirror(pkg)
     return {**result, "landed": True, "commit": commit, "checks": checks, "warnings": inspection.warnings,
             "held_out": checked["held_out"], "reverified": checked["reverified"], "review": approved,
-            "red_on_parent": checked["red_on_parent"],
+            "red_on_parent": checked["red_on_parent"], "strength": checked.get("strength"),
             "checks_skipped": None if (verify and pkg.repo_layout) else
             ("--no-verify" if not verify else "this is a planning package, not a scaffolded repo")}
 
 
 def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspection, tree: Path, here: Path,
                  before: str, message: str, generated: set[str], *, verify: bool, candidate: dict | None,
-                 on_check: Callable[[str, Check], None] | None) -> dict:
+                 on_check: Callable[[str, Check], None] | None, strength: bool = False) -> dict:
     """In the throwaway worktree `tree` at `before`: merge `ref`, run the done gate's checks on the merged result
     (the shared pipeline, as `its gate` runs them), check again the done items the merge touched, and write the
     Verified marks into the merge commit. Returns why not (`reason`), or the commit to fast-forward to."""
@@ -396,9 +398,11 @@ def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspe
         if candidate:  # landing sets the item done, so its own held-out tests count
             done_there = set(done_there) | {claim.id}
         outcome = pipeline.run_checks(pkg, claim.id, inspection, item, here, tree=tree, acceptance=True,
-                                      done=done_there, on_check=(lambda c: on_check(claim.id, c)) if on_check else None)
+                                      done=done_there, strength=strength,
+                                      on_check=(lambda c: on_check(claim.id, c)) if on_check else None)
         checks = outcome["checks"]
-        out.update(held_out=outcome.get("held_out"), red_on_parent=outcome.get("red_on_parent"))
+        out.update(held_out=outcome.get("held_out"), red_on_parent=outcome.get("red_on_parent"),
+                   strength=outcome.get("strength"))
         if outcome["reason"] == "git_error":
             return {"reason": "git_error", "message": outcome["message"]}
         if outcome["reason"] == "check_failed" and checks and checks[-1]["name"] == "setup":

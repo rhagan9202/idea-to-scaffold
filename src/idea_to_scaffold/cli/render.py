@@ -589,6 +589,8 @@ def gate(out: Outcome, args: Namespace) -> None:
             print(check["output"])
     for w in p["warnings"]:
         print(f"  warning: {w['kind']}: {w['message']}")
+    if p.get("strength"):
+        print(f"  {_strength(p['strength'])}")
     held = p.get("held_out")
     if held and held.get("runs"):
         how = " outside the tree (black-box)" if held.get("black_box") else ""
@@ -596,6 +598,12 @@ def gate(out: Outcome, args: Namespace) -> None:
     elif p["id"] and any(c["name"] in ("test", "acceptance") for c in p["checks"]):
         print("  no held-out tests ran: neither the acceptance folder nor the held-out store here (refs/its/held-out, "
               "which CI fetches before its gate) has any for the items done on the merge")
+
+
+def _strength(result: dict) -> str:
+    cut = f", {result['ran']} of {result['mutants']} run in the time allowed" if result["timed_out"] else ""
+    return (f"test strength: {result['command']} caught {result['killed']} of {result['ran']} small changes to the "
+            f"changed lines{cut}")
 
 
 def heldout(out: Outcome, args: Namespace) -> None:
@@ -637,6 +645,10 @@ def land(out: Outcome, args: Namespace) -> None:
     p = out.payload
     for landed in p["landed"]:
         print(f"landed {landed['id']} ({landed['branch']})")
+        for w in landed.get("warnings") or []:
+            print(f"  warning: {w['kind']}: {w['message']}")
+        if landed.get("strength"):
+            print(f"  {_strength(landed['strength'])}")
         for tried in landed.get("tried") or []:  # an adopted claim's other candidates
             if tried["reason"] == "not_chosen":
                 print(f"  not tried: {tried['branch']} (landed from {landed['branch']}, which came first)")

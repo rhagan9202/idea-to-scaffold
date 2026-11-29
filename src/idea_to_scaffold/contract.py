@@ -173,6 +173,8 @@ ERRORS: dict[str, Code] = {
     "repo_config_changed": Code("`land`: the repository's git config names programs or remotes that changed since "
                                 "`its` recorded it; a person looks, then `land --accept-base` records them",
                                 (EXIT_NOT_LANDED,), ("keys",)),
+    "too_many_candidates": Code("`adopt`: the item has `gate.max_candidates` candidate branches already",
+                                fields=("candidates", "max_candidates")),
     "usage": Code("the command line is wrong", (EXIT_USAGE,)),
     "use_done": Code("`set-status`: an item becomes done only through `its done` or `its land`, which run the gate"),
     "use_waive": Code("an `--allow-*` flag, which is gone: the lead waives with `its waive`", fields=("flag",)),

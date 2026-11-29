@@ -90,7 +90,7 @@ RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_r
 # checked a merge with base commits the branch doesn't have; `expected_changed`: an existing test expects a
 # different value, which is right only if the requirement changed, so a reviewer should look.
 NOTES = frozenset({"ignored_files", "red_by_import_only", "stale_base", "expected_changed",
-                   "acceptance_literal_copied"})
+                   "acceptance_literal_copied", "weak_tests"})
 DEFAULT_ACCEPTANCE = "tests/acceptance/"
 
 DEFAULT_TEST_PATHS = re.compile(
@@ -139,6 +139,9 @@ class Policy:
     acceptance_source: str = "store"  # gate.acceptance_source: where a briefed item's held-out tests must be
     acceptance_run: str = "in-tree"  # gate.acceptance_run: black-box runs them outside the tree
     acceptance_remote: str | None = None  # gate.acceptance_remote: the remote or URL the held-out store is on
+    mutation: str = "off"  # gate.mutation: warn runs the test-strength check (mutation.py) in land and gate
+    mutation_timeout: float = 120.0  # gate.mutation_timeout: seconds the test-strength check may take in all
+    max_candidates: int = 3  # gate.max_candidates: how many branches its adopt takes for one item
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -164,10 +167,17 @@ class Policy:
                    stale_days=_count(gate.get("stale_days")) or 3,
                    acceptance_source=where if where in heldout.SOURCES else "store",
                    acceptance_run=how if how in heldout.RUNS else "in-tree",
-                   acceptance_remote=str(remote).strip() if isinstance(remote, str) and remote.strip() else None)
+                   acceptance_remote=str(remote).strip() if isinstance(remote, str) and remote.strip() else None,
+                   mutation="warn" if gate.get("mutation") == "warn" else "off",
+                   mutation_timeout=_seconds(gate.get("mutation_timeout"), 120.0),
+                   max_candidates=_count(gate.get("max_candidates")) or 3)
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")
+
+
+def _seconds(value: object, default: float) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else default
 
 
 def _count(value: object) -> int | None:

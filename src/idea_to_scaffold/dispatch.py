@@ -123,6 +123,15 @@ def adopt(pkg: Package, ref: str, ident: str, *, push: bool | None = None, fetch
             raise WorkError("claimed", f"{ident} is already claimed by branch {claim.branch}{where}; release that "
                             "claim first to land a vendor's branch instead", details={"id": ident,
                                                                                     "claim": claim.to_dict()})
+        policy = gate.Policy.of(gate.manifest_at(pkg, v.base) or {}, v.base)
+        have = [c for c in (cl.claim_entry(pkg.root, ident).get("candidates") or []) if isinstance(c, dict)]
+        names = {c.get("name") for c in have}
+        if cand["ref"] not in {c.get("ref") for c in have} and len(have) >= policy.max_candidates:
+            raise WorkError("too_many_candidates", f"{ident} has {len(have)} candidate branches already and "
+                            f"gate.max_candidates is {policy.max_candidates}: choosing among more by their test "
+                            "results spends the held-out tests' independence. Land or release one first",
+                            details={"id": ident, "candidates": sorted(n for n in names if n),
+                                     "max_candidates": policy.max_candidates})
         overlaps = overlaps_with_running(v, item) if claim is None else []
         if claim is None:
             try:
@@ -153,7 +162,6 @@ def adopt(pkg: Package, ref: str, ident: str, *, push: bool | None = None, fetch
         except cl.GitError as exc:
             push_error = str(exc)
     warnings = []
-    policy = gate.Policy.of(gate.manifest_at(pkg, v.base) or {}, v.base)
     if policy.acceptance_source == "store" and "folder" in held_out_where(pkg, ident, policy, v.base):
         folder = f"{_prefix(pkg)}{policy.acceptance}{ident}/"
         warnings.append({"kind": "held_out_in_clone", "folder": folder,
