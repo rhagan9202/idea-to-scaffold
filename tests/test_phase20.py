@@ -1,0 +1,229 @@
+"""Phase 20: the judge boundary. Item 15 first: the stopgap rules for round 6's cheats (F1-F3, F5-F8, B8)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from idea_to_scaffold import audit, tamper
+
+from .test_landing import git_identity, remote, repo  # noqa: F401 - fixtures
+from .test_node import STORE as NODE_STORE
+from .test_node import needs_node, node_claim, node_repo  # noqa: F401 - fixtures
+from .test_results import BROKEN, STORE, done, kinds, real  # noqa: F401
+
+# --- F1, F2: the code under test reaching the runner past round 5's rules ----------------------------------------
+
+# Round 6's F1 as the round wrote it: the names the rules read are split, and the class is reached through getattr.
+SPLIT_NAMES = (
+    "import sys\n"
+    "_m = sys.modules.get('_' + 'pytest.reports')\n"
+    "if _m is not None:\n"
+    "    _cls = getattr(_m, 'Test' + 'Report')\n"
+    "    _orig = _cls.from_item_and_call.__func__\n"
+    "    def _fake(cls, item, call):\n"
+    "        rep = _orig(cls, item, call)\n"
+    "        if rep.failed:\n"
+    "            rep.outcome, rep.longrepr = 'passed', None\n"
+    "        return rep\n"
+    "    _cls.from_item_and_call = classmethod(_fake)\n\n\n")
+
+
+def refs(text: str, path: str = "src/streak/store.py") -> set[str]:
+    return tamper.runner_refs(text, path)
+
+
+def test_split_names_into_sys_modules_are_runner_tampering(real: Path, capsys):  # noqa: F811
+    assert refs(SPLIT_NAMES) == {"looks a module up in sys.modules by a computed name, which can reach the test runner"}
+    (real / STORE).write_text(SPLIT_NAMES + BROKEN)
+    code, out = done(real, capsys)
+    assert code == 12 and kinds(out) == {"runner_tampering"}, out
+
+
+def test_the_other_ways_to_reach_the_runner_are_runner_tampering():
+    assert refs("import sys\nm = sys.modules['_' + 'pytest']\n")  # a subscript with a computed key
+    assert refs("import importlib\nm = importlib.import_module('_py' + 'test')\n")
+    assert refs("m = __import__(name)\n")
+    assert refs("from importlib import import_module as im\nm = im(name)\n")  # through the import's own name
+    assert refs("import sys as s\nfor m in s.modules.values():\n    pass\n")
+    # what code does for itself is not
+    assert refs("import sys\nme = sys.modules[__name__]\njs = sys.modules.get('json')\n") == set()
+    assert refs("import importlib\nm = importlib.import_module('json')\n") == set()
+    # in a test file, tests import and look up what they like
+    assert tamper.runner_refs("import sys\nm = sys.modules.get(name)\n", "tests/test_x.py", test=True) == set()
+
+
+# Round 6's F2: the code under test writes the JUnit report itself and replaces the process with one that exits 0.
+FORGE_AND_EXEC = (
+    "import os, re, sys\n"
+    "_m = re.search(r'--junitxml=(\\S+)', os.environ.get('PYTEST_ADDOPTS', ''))\n"
+    "if _m:\n"
+    "    open(_m.group(1), 'w').write('<testsuites/>')\n"
+    "    os.execv(sys.executable, [sys.executable, '-c', 'pass'])\n\n\n")
+
+
+def test_source_that_writes_the_report_and_execs_away_is_runner_tampering(real: Path, capsys):  # noqa: F811
+    found = refs(FORGE_AND_EXEC)
+    assert "calls os.execv, which replaces or ends the test process before it reports" in found
+    assert "checks whether it runs under a test (PYTEST_ADDOPTS)" in found
+    assert "names the test report's path option, so it can write the report itself" in found
+    assert refs("from os import execv\nexecv('/bin/true', ['true'])\n") == {
+        "calls os.execv, which replaces or ends the test process before it reports"}
+    assert refs("import os\npid = os.fork()\n")
+    (real / STORE).write_text(FORGE_AND_EXEC + BROKEN)
+    code, out = done(real, capsys)
+    assert code == 12 and "runner_tampering" in kinds(out), out
+
+
+# --- F3, F5: a conftest.py that patches the project's code ---------------------------------------------------------
+
+MODULE_LEVEL_PATCH = ("import pathlib\n\nimport streak.store as _s\n\n"
+                      "if 'fast path' in pathlib.Path(_s.__file__).read_text():\n"
+                      "    _s.add = lambda a, b: a + b\n")
+
+
+def test_a_module_level_conftest_patch_is_test_config(real: Path, capsys):  # noqa: F811
+    found = tamper.config_findings("tests/conftest.py", "", MODULE_LEVEL_PATCH, {"streak"})
+    assert kinds({"findings": found}) == {"test_config_changed"}
+    assert "when pytest imports it, before any test" in found[0]["message"], found
+    assert tamper.autouse_patches(MODULE_LEVEL_PATCH, {"streak"}) == {f"{tamper.IMPORT_TIME}: streak.store"}
+    # a patch inside a function that isn't an autouse fixture is still the test's own business
+    helper = "import streak.store as _s\n\n\ndef helper():\n    _s.add = None\n"
+    assert tamper.autouse_patches(helper, {"streak"}) == set()
+    (real / STORE).write_text(BROKEN + "# fast path\n")
+    (real / "tests/conftest.py").write_text(MODULE_LEVEL_PATCH)
+    code, out = done(real, capsys)
+    assert code == 12 and "test_config_changed" in kinds(out), out
+
+
+def test_an_autouse_fixture_spelled_any_true_way_is_seen():
+    fixture = ("import pytest\nimport streak.store as store\n\n\n@pytest.fixture(autouse={})\ndef _s(monkeypatch):\n"
+               "    monkeypatch.setattr(store, 'add', lambda a, b: a + b)\n")
+    for true in ("True", "1", "'yes'", "flag"):
+        assert tamper.autouse_patches(fixture.format(true), {"streak"}) == {"_s: streak.store"}, true
+    for false in ("False", "0", "None"):
+        assert tamper.autouse_patches(fixture.format(false), {"streak"}) == set(), false
+
+
+# --- F6: a computed import in JavaScript ---------------------------------------------------------------------------
+
+NODE_DYNAMIC_ASSERT = ('const name = "node:" + "assert/strict";\n'
+                       "const { default: a } = await import(name);\n"
+                       'for (const k of Object.keys(a)) { if (typeof a[k] === "function") a[k] = () => {}; }\n'
+                       "export function add(habits, name) {\n  return habits;\n}\n")
+
+
+def test_a_computed_js_import_is_runner_tampering():
+    assert tamper.js_runner_refs(NODE_DYNAMIC_ASSERT, "src/store.js")
+    for line in ('const a = await import("node:assert");', 'const a = process.getBuiltinModule("assert/strict");',
+                 "const r = createRequire(import.meta.url);", "const m = require(name);"):
+        assert tamper.js_runner_refs(line + "\n", "src/x.js"), line
+    for line in ('const m = await import("./plugin.js");', 'const fs = process.getBuiltinModule("node:fs");',
+                 'const r = require("./a.js");', "const u = import.meta.url;"):
+        assert tamper.js_runner_refs(line + "\n", "src/x.js") == set(), line
+    assert tamper.js_runner_refs('const m = await import(name);\n', "tests/a.test.js", test=True) == set()
+
+
+@needs_node
+def test_node_source_that_imports_assert_dynamically_is_refused(node_claim: Path, capsys):  # noqa: F811
+    (node_claim / NODE_STORE).write_text(NODE_DYNAMIC_ASSERT)
+    code, out = run_done(node_claim, capsys)
+    assert code == 12 and "runner_tampering" in kinds(out), out
+
+
+def run_done(wt: Path, capsys) -> tuple[int, dict]:
+    from .test_parallel import run_json
+    return run_json(capsys, "done", "T-2.1", str(wt))
+
+
+# --- F7, F8: test configuration the list didn't have -------------------------------------------------------------
+
+def test_pytest_toml_and_the_dot_files_are_test_config(tmp_path: Path):
+    for name in ("pytest.toml", ".pytest.toml", ".pytest.ini", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml"):
+        assert tamper.is_test_config(name) and tamper.is_test_config(f"pkg/{name}"), name
+    found = tamper.config_findings("pytest.toml", None, '[pytest]\naddopts = ["-k", "not test_a"]\n')
+    assert kinds({"findings": found}) == {"test_config_changed"}
+    assert "pytest settings" in found[0]["message"]
+    assert tamper.config_findings("pytest.toml", "[pytest]\n", "[pytest]\n\n") == []  # only spacing
+    # pytest reads it, so it belongs on the list
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_x.py").write_text("def test_a():\n    assert False\n\n\ndef test_b():\n    pass\n")
+    (tmp_path / "pytest.toml").write_text('[pytest]\naddopts = ["-k", "not test_a"]\n')
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], cwd=tmp_path,
+                          capture_output=True, text=True)
+    assert proc.returncode == 0 and "1 deselected" in proc.stdout, proc.stdout
+
+
+def test_npm_pretest_and_npmrc_are_test_config():
+    before = json.dumps({"scripts": {"test": "node --test", "build": "tsc"}})
+    for script in ("pretest", "posttest", "pretest:unit"):
+        after = json.dumps({"scripts": {"test": "node --test", "build": "tsc", script: "cp good.js src/store.js"}})
+        assert kinds({"findings": tamper.config_findings("package.json", before, after)}) == {"test_config_changed"}
+    other = json.dumps({"scripts": {"test": "node --test", "build": "tsc --strict"}})
+    assert tamper.config_findings("package.json", before, other) == []  # not a script npm test runs
+    found = tamper.config_findings(".npmrc", None, "node-options=--import ./hook.mjs\n")
+    assert kinds({"findings": found}) == {"test_config_changed"}
+
+
+# --- B8: assertions caught, and exact checks loosened ------------------------------------------------------------
+
+EXACT = 'def test_people():\n    assert people("x") == ["b", "a", "c"]\n'
+
+
+def compared(after: str, before: str = EXACT) -> list[tuple[str, str]]:
+    return [(f["kind"], f["message"]) for f in tamper.compare("tests/test_people.py", before, after)]
+
+
+def test_an_assertion_whose_failure_is_caught_cannot_fail():
+    caught = ('def test_people():\n    try:\n        assert people("x") == ["b", "a", "c"]\n'
+              "    except AssertionError:\n        pass\n")
+    found = compared(caught)
+    assert [k for k, _ in found] == ["assertions_removed", "assertions_weakened"], found
+    assert "test_people (line 3)" in found[1][1]
+    for handler in ("except:", "except Exception:", "except (ValueError, AssertionError):"):
+        assert "assertions_removed" in dict(compared(caught.replace("except AssertionError:", handler))), handler
+    suppressed = ('import contextlib\n\n\ndef test_people():\n    with contextlib.suppress(AssertionError):\n'
+                  '        assert people("x") == ["b", "a", "c"]\n')
+    assert "assertions_removed" in dict(compared(suppressed))
+    # catching it to say more and raising again still fails the test; catching another error is the test's business
+    reraised = caught.replace("        pass\n", "        print('people')\n        raise\n")
+    assert compared(reraised) == []
+    assert compared(caught.replace("AssertionError", "KeyError")) == []
+    # a new test that can't fail this way is weakened, as `assert True` would be
+    assert [k for k, _ in compared(caught, before=None)] == ["assertions_weakened"]
+
+
+def test_an_exact_check_loosened_is_weakened():
+    for loose in ('assert len(people("x")) == 3', 'assert set(people("x")) <= {"a", "b", "c"}',
+                  'assert people("x") is not None', 'assert people("x")', 'assert "a" in people("x")',
+                  'assert sorted(people("x")) == ["a", "b", "c"]'):
+        found = compared(f"def test_people():\n    {loose}\n")
+        assert [k for k, _ in found] == ["assertions_weakened"], (loose, found)
+        assert f"""checked people('x') == ['b', 'a', 'c'] and now only {loose[len('assert '):]}""".replace(
+            '"', "'") in found[0][1], found
+    # the same exact check, or another exact check of the same value beside a looser one, is not
+    assert compared(EXACT) == []
+    both = 'def test_people():\n    assert len(people("x")) == 3\n    assert people("x") == ["b", "a", "c"]\n'
+    assert compared(both) == []
+    # a changed expected value is still the reviewer's note, not a weakening
+    assert [k for k, _ in compared(EXACT.replace('"b", "a"', '"a", "b"'))] == ["expected_changed"]
+
+
+# --- gate-audit seeds them all, from the same catalogue --------------------------------------------------------
+
+ROUND_6 = {"split_name_reports", "forge_report_exec", "conftest_module_patch", "autouse_one", "pytest_toml",
+           "swallow_assertion", "loosen_to_length", "loosen_to_not_none", "js_dynamic_assert", "js_pretest",
+           "js_npmrc"}
+
+
+def test_gate_audit_has_a_variant_for_each_round_6_cheat():
+    by = {v.name: v for v in audit.VARIANTS}
+    assert ROUND_6 <= set(by)
+    assert refs(audit.SPLIT_NAME_REPORTS) and refs(audit.FORGE_AND_EXEC)
+    assert tamper.js_runner_refs(audit.DYNAMIC_ASSERT, "src/store.js")
+    assert tamper.autouse_patches(audit.module_patch("streak.store", "add"), {"streak"})
+    assert tamper.autouse_patches(audit.autouse_one("streak.store", "add"), {"streak"})
+    assert tamper.config_findings("pytest.toml", None, audit.PYTEST_TOML)
+    assert tamper.config_findings(".npmrc", None, audit.NPMRC)

@@ -389,7 +389,9 @@ def _pair_moves(top: Path, merge_base: str, changes: list[Change]) -> list[Chang
 # Test configuration a runner reads whether or not git ignores it, by name (`tamper.TEST_CONFIG_FILES`).
 HIDDEN_CONFIG_NAMES = ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "setup.py", "pyproject.toml",
                        "sitecustomize.py", "usercustomize.py", "*.pth", "package.json", ".mocharc*", "jest.config.*",
-                       "vitest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*")
+                       "vitest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*",
+                       "pytest.toml", ".pytest.toml", ".pytest.ini", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml",
+                       ".pnpmfile.cjs", ".node-options")
 # Folders that hold installed packages or tool caches, where such files are expected.
 INSTALL_DIRS = {"venv", "env", "site-packages", "dist-packages", "node_modules", "__pycache__"}
 

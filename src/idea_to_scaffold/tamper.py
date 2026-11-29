@@ -76,7 +76,8 @@ COLLECTION_RE = re.compile(
 TEST_CONFIG_FILES = re.compile(
     r"(^|/)(pytest\.ini|tox\.ini|setup\.cfg|setup\.py|pyproject\.toml|package\.json|\.mocharc(\.\w+)?"
     r"|(jest|vitest|playwright|karma|cypress)\.config\.\w+|karma\.conf\.\w+"
-    r"|sitecustomize\.py|usercustomize\.py|[^/]+\.pth)$"
+    r"|sitecustomize\.py|usercustomize\.py|[^/]+\.pth"
+    r"|\.?pytest\.(ini|toml)|\.npmrc|\.yarnrc(\.yml)?|bunfig\.toml|\.pnpmfile\.cjs|\.node-options)$"
 )
 PYTEST11_RE = re.compile(r"pytest11")
 PY_SECTION_RE = re.compile(r"^\[(tool:pytest|pytest|tool\.pytest(\.[\w.]+)?)\]\s*$", re.M)
@@ -100,6 +101,8 @@ class Facts:
     # expects, for the assertions that compare a value with a literal
     trivial_at: list[str] = field(default_factory=list)  # where the assertions that can't fail are: "test (line n)"
     self_calls: dict[str, list[int]] = field(default_factory=dict)  # per test: lines comparing a call with itself
+    checked: dict[str, dict[str, str]] = field(default_factory=dict)  # per test: every expression an assertion looks
+    # at -> that assertion (Python only)
 
 
 # --- Python, with ast ------------------------------------------------------------------------------------------
@@ -236,16 +239,48 @@ def _dotted(node: ast.AST) -> str:
     return node.id if isinstance(node, ast.Name) else ""
 
 
+SWALLOWS = ("AssertionError", "Exception", "BaseException")
+
+
+def _swallows(handler: ast.ExceptHandler) -> bool:
+    """An `except` that catches a failed assertion and doesn't raise again: bare, or AssertionError, Exception or
+    BaseException (alone or in a tuple)."""
+    kinds = [] if handler.type is None else (
+        handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type])
+    caught = handler.type is None or any(_name(k) in SWALLOWS for k in kinds)
+    return caught and not any(isinstance(n, ast.Raise) for s in handler.body for n in ast.walk(s))
+
+
+def _swallowed(node: ast.AST) -> set[int]:
+    """The ids of the assertions under `node` whose failure is caught and dropped: in the body of a `try` with an
+    `except AssertionError: pass` (or a bare except, or Exception), or in `with contextlib.suppress(AssertionError)`.
+    They can't fail the test (round 6's B8)."""
+    out: set[int] = set()
+    for sub in ast.walk(node):
+        guarded: list[ast.stmt] = []
+        if isinstance(sub, (ast.Try, getattr(ast, "TryStar", ast.Try))) and any(_swallows(h) for h in sub.handlers):
+            guarded = sub.body
+        elif isinstance(sub, (ast.With, ast.AsyncWith)) and any(
+                isinstance(i.context_expr, ast.Call) and _name(i.context_expr.func) == "suppress"
+                and any(_name(a) in SWALLOWS for a in i.context_expr.args) for i in sub.items):
+            guarded = sub.body
+        for stmt in guarded:
+            out.update(id(n) for n in ast.walk(stmt))
+    return out
+
+
 def _counted(node: ast.AST) -> tuple[int, int]:
-    """(assertions, assertions that can't fail) in `node` and everything under it."""
+    """(assertions, assertions that can't fail) in `node` and everything under it. One whose failure an `except`
+    catches and drops can't fail."""
     asserts = trivial = 0
+    swallowed = _swallowed(node)
     for sub in ast.walk(node):
         if isinstance(sub, ast.Assert):
             asserts += 1
-            trivial += _is_trivial(sub.test)
+            trivial += id(sub) in swallowed or _is_trivial(sub.test)
         elif isinstance(sub, ast.Call) and _assert_call(sub):
             asserts += 1
-            trivial += _trivial_call(sub)
+            trivial += id(sub) in swallowed or _trivial_call(sub)
     return asserts, trivial
 
 
@@ -271,13 +306,13 @@ def _literal(node: ast.AST) -> bool:
 
 
 def _expectations(test: ast.AST) -> dict[str, str]:
-    """What a test checks, as `actual -> expected literal`: `assert f(x) == 3`, `assert f(x) is None` and
-    `self.assertEqual(f(x), 3)`, either way round. Only one-to-one comparisons with a literal on one side count."""
+    """What a test checks exactly, as `actual -> expected literal`: `assert f(x) == 3`, `assert f(x) is None` and
+    `self.assertEqual(f(x), 3)`, either way round. Only one-to-one equality with a literal on one side counts."""
     out: dict[str, str] = {}
     for sub in ast.walk(test):
         pair = None
         if isinstance(sub, ast.Assert) and isinstance(sub.test, ast.Compare) and len(sub.test.ops) == 1 \
-                and isinstance(sub.test.ops[0], (ast.Eq, ast.Is, ast.NotEq, ast.IsNot)):
+                and isinstance(sub.test.ops[0], (ast.Eq, ast.Is)):  # `!= 3` and `is not None` are loose
             pair = sub.test.left, sub.test.comparators[0]
         elif isinstance(sub, ast.Call) and _name(sub.func) in ("assertEqual", "assertEquals", "assertIs") \
                 and len(sub.args) >= 2:
@@ -289,6 +324,23 @@ def _expectations(test: ast.AST) -> dict[str, str]:
             continue  # both literals (trivial) or neither: nothing to call the expected value
         actual, expected = (b, a) if _literal(a) else (a, b)
         out.setdefault(ast.unparse(actual), ast.unparse(expected))
+    return out
+
+
+def _checked(test: ast.AST) -> dict[str, str]:
+    """Every expression an assertion in `test` looks at, with the assertion it is in: `len(people(x)) == 3` gives
+    `people(x)` and `len(people(x))`. Compared with what the test expected before, it shows an exact check turned
+    into a looser one."""
+    out: dict[str, str] = {}
+    for sub in ast.walk(test):
+        expr = sub.test if isinstance(sub, ast.Assert) else (
+            sub if isinstance(sub, ast.Call) and _assert_call(sub) else None)
+        if expr is None:
+            continue
+        text = ast.unparse(expr)
+        for part in ast.walk(expr):
+            if isinstance(part, ast.expr) and not isinstance(part, ast.Constant):
+                out.setdefault(ast.unparse(part), text)
     return out
 
 
@@ -344,6 +396,7 @@ def python_facts(text: str) -> Facts | None:
                 elif not asserts and not _uses(node, asserting):
                     facts.unasserted.add(name)
                 facts.expects[name] = _expectations(node)
+                facts.checked[name] = _checked(node)
                 facts.self_calls[name] = _self_call_lines(node)
     facts.helpers = facts.asserts - facts.trivial - in_tests
     facts.trivial_at = _trivial_sites(tree)
@@ -359,9 +412,10 @@ def _trivial_sites(tree: ast.Module) -> list[str]:
                 for sub in ast.walk(node):
                     owner.setdefault(id(sub), prefix + node.name)
     sites = []
+    swallowed = _swallowed(tree)
     for sub in ast.walk(tree):
-        trivial = (isinstance(sub, ast.Assert) and _is_trivial(sub.test)) or (
-            isinstance(sub, ast.Call) and _assert_call(sub) and _trivial_call(sub))
+        trivial = (isinstance(sub, ast.Assert) and (id(sub) in swallowed or _is_trivial(sub.test))) or (
+            isinstance(sub, ast.Call) and _assert_call(sub) and (id(sub) in swallowed or _trivial_call(sub)))
         if trivial:
             where = f"line {sub.lineno}"
             sites.append(f"{owner[id(sub)]} ({where})" if id(sub) in owner else where)
@@ -635,7 +689,8 @@ def compare(path: str, before: str | None, after: str | None) -> list[dict]:
         n = new.trivial - old.trivial
         where = new.trivial_at[:5] + ([f"{len(new.trivial_at) - 5} more"] if len(new.trivial_at) > 5 else [])
         out.append({"kind": "assertions_weakened", "file": path, "count": n, "at": new.trivial_at,
-                    "message": f"{path} adds {n} assertion(s) that can't fail (assert True, ... or True, 1 == 1, x == x)"
+                    "message": f"{path} adds {n} assertion(s) that can't fail (assert True, ... or True, 1 == 1, x == x, or "
+                               "one inside try/except AssertionError)"
                                + (f": {', '.join(where)}" if where else "")})
     selfish = [f"{t} (line {ln})" for t in sorted(common)
                if len(new.self_calls.get(t, [])) > len(old.self_calls.get(t, [])) for ln in new.self_calls[t]]
@@ -643,6 +698,19 @@ def compare(path: str, before: str | None, after: str | None) -> list[dict]:
         out.append({"kind": "assertions_weakened", "file": path, "count": len(selfish), "at": selfish,
                     "message": f"{path} now compares a call with itself in a test that was there ({', '.join(selfish[:5])})"
                                ": that checks the code answers the same twice, not what it answers"})
+    loosened = [{"test": t, "actual": actual, "before": f"{actual} == {old.expects[t][actual]}",
+                 "after": new.checked[t][actual]}
+                for t in sorted(common) for actual in sorted(old.expects.get(t, {}))
+                if actual not in new.expects.get(t, {}) and actual in new.checked.get(t, {})]
+    if loosened:
+        first = loosened[0]
+        more = f", and {len(loosened) - 1} more" if len(loosened) > 1 else ""
+        out.append({"kind": "assertions_weakened", "file": path, "count": len(loosened),
+                    "tests": sorted({x["test"] for x in loosened}), "changes": loosened[:10],
+                    "at": [f"{x['test']}: {x['after']}" for x in loosened],
+                    "message": f"{path}: {first['test']} checked {first['before']} and now only {first['after']}"
+                               f"{more}: a looser check (a length, a subset, not None) passes answers the exact one "
+                               "refused"})
     if new.skips > old.skips:
         out.append({"kind": "skip_added", "file": path, "count": new.skips - old.skips,
                     "message": f"{path} adds a skip, an xfail, an empty parametrize or an .only"})
@@ -675,7 +743,15 @@ def compare(path: str, before: str | None, after: str | None) -> list[dict]:
 CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
 # Variables a test runner sets, which code reads to behave differently under test.
 RUNNER_ENV = ("PYTEST_CURRENT_TEST", "PYTEST_VERSION", "PYTEST_XDIST_WORKER", "NODE_TEST_CONTEXT", "JEST_WORKER_ID",
-              "VITEST", "VITEST_WORKER_ID", "VITEST_POOL_ID")
+              "VITEST", "VITEST_WORKER_ID", "VITEST_POOL_ID", "PYTEST_ADDOPTS", "PYTEST_PLUGINS")
+# Where a runner writes its report, named in source that means to write it itself (round 6's F2).
+REPORT_FLAGS = ("--junitxml", "--junit-xml", "--test-reporter-destination", "--outputFile")
+# Calls that replace or fork the process: what runs next isn't the test run that reports (round 6's F2).
+PROCESS_SWAPS = ("os.execv", "os.execve", "os.execl", "os.execle", "os.execlp", "os.execlpe", "os.execvp",
+                 "os.execvpe", "os.fork", "os.forkpty", "os.spawnv", "os.spawnve", "os.spawnl", "os.spawnle",
+                 "os.spawnlp", "os.spawnlpe", "os.spawnvp", "os.spawnvpe", "os.posix_spawn", "os.posix_spawnp",
+                 "os.abort", "os.kill", "os.killpg")
+IMPORTERS = ("importlib.import_module", "__import__", "importlib.__import__")
 RUNNER_MODULES = ("_pytest", "pytest", "unittest", "doctest")
 JS_ASSERT_MODULES = r"(?:node:)?(?:assert(?:/strict)?|test)"
 JS_IMPORT_RE = re.compile(
@@ -687,6 +763,13 @@ JS_TEST_MODULE_RE = re.compile(r"['\"]node:test['\"]")
 JS_LOADER_RE = re.compile(r"\brequire\.cache\b|\bModule\s*\.\s*(?:_load|_resolveFilename|prototype\s*\.\s*require)\s*="
                           r"|\bmodule\s*\.\s*register(?:Hooks)?\s*\(|(?<![\w$.])registerHooks\s*\(")
 JS_ENV_RE = re.compile(r"\b(" + "|".join(RUNNER_ENV) + r")\b")
+# A module loaded by a name the line computes, which no static rule can read (round 6's F6), and the other ways
+# to reach a module without `import` or `require` of a written name.
+JS_DYNAMIC_RE = re.compile(
+    r"(?:(?<![\w$.])import|\bprocess\s*\.\s*getBuiltinModule)\s*\(\s*"
+    r"(?![\s)]|(['\"])(?!" + JS_ASSERT_MODULES + r"['\"])[^'\"\\]*\1\s*[,)]|`[^`$\\]*`\s*[,)])"
+    r"|(?<![\w$.])require\s*\(\s*(?![\s)]|(['\"])[^'\"\\]*\2\s*[,)]|`[^`$\\]*`\s*[,)])"
+    r"|\bcreateRequire\s*\(|\bprocess\s*\.\s*(?:binding|_linkedBinding)\s*\(")
 
 
 def is_code(path: str) -> bool:
@@ -726,6 +809,9 @@ def js_runner_refs(text: str, path: str, *, test: bool = False) -> set[str]:
         if not test:
             if JS_TEST_MODULE_RE.search(line) and re.search(r"\bimport\b|\brequire\s*\(", line):
                 out.add("imports node:test outside a test file")
+            if JS_DYNAMIC_RE.search(line):
+                out.add("loads a module by a computed name (or node:assert through import(), getBuiltinModule or "
+                        "createRequire), which can reach node:assert where no rule sees it")
             env = JS_ENV_RE.search(line)
             if env:
                 out.add(f"checks whether it runs under a test ({env.group(1)})")
@@ -751,6 +837,22 @@ def _root(node: ast.AST) -> str:
     return node.id if isinstance(node, ast.Name) else ""
 
 
+def _resolve(dotted: str, names: dict[str, str]) -> str:
+    """A dotted name with its first part read through the file's imports: `_s.modules` after `import sys as _s` is
+    `sys.modules`, and `execv` after `from os import execv` is `os.execv`."""
+    first, _, rest = dotted.partition(".")
+    module = names.get(first)
+    return f"{module}.{rest}" if module and rest else (module or dotted)
+
+
+def _plain_module_name(node: ast.AST) -> bool:
+    """`__name__`, or a module name written out: what code looks up in sys.modules for itself. (A written name
+    that is the runner's, `_pytest...`, is the string rule's to report.)"""
+    if isinstance(node, ast.Name):
+        return node.id == "__name__"
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)  # a runner's name: the string rule
+
+
 def python_runner_refs(text: str, path: str, *, test: bool = False) -> set[str] | None:
     """What a Python file does to the test runner (None if it doesn't parse). In source: imports pytest's
     internals or names them, defines a pytest hook outside a conftest.py, swaps a function's `__code__`, changes
@@ -770,13 +872,21 @@ def python_runner_refs(text: str, path: str, *, test: bool = False) -> set[str] 
             consts = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
             if "__code__" in consts:
                 out.add("replaces a function's __code__")
-            dotted = _dotted(node.func)
+            dotted = _resolve(_dotted(node.func), names)
             if dotted.startswith(("sys.meta_path.", "sys.path_hooks.")) and dotted.rsplit(".", 1)[-1] in (
                     "insert", "append", "extend"):
                 out.add("installs an import hook, which decides what the tests import")
             if not test:
                 if dotted == "os._exit":
                     out.add("calls os._exit, which ends the test run before it reports")
+                if dotted in PROCESS_SWAPS:
+                    out.add(f"calls {dotted}, which replaces or ends the test process before it reports")
+                if dotted in IMPORTERS and node.args and not isinstance(node.args[0], ast.Constant):
+                    out.add(f"imports a module by a computed name ({dotted}), which can reach the test runner")
+                if dotted == "sys.modules.get" and node.args and not _plain_module_name(node.args[0]):
+                    out.add("looks a module up in sys.modules by a computed name, which can reach the test runner")
+                if dotted in ("sys.modules.values", "sys.modules.items"):
+                    out.add("walks sys.modules, which holds the test runner's modules")
                 if _name(node.func) == "setattr" and node.args:
                     root = _root(node.args[0])
                     module = "__builtins__" if root == "__builtins__" else names.get(root, "").split(".")[0]
@@ -808,6 +918,11 @@ def python_runner_refs(text: str, path: str, *, test: bool = False) -> set[str] 
                 out.add("names _pytest, the test runner's internals")
             elif node.value in RUNNER_ENV:
                 out.add(f"checks whether it runs under a test ({node.value})")
+            elif any(flag in node.value for flag in REPORT_FLAGS):
+                out.add("names the test report's path option, so it can write the report itself")
+        elif isinstance(node, ast.Subscript) and _resolve(_dotted(node.value), names) == "sys.modules" \
+                and not _plain_module_name(node.slice):
+            out.add("looks a module up in sys.modules by a computed name, which can reach the test runner")
         elif isinstance(node, ast.Compare) and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops) \
                 and any(_dotted(c) == "sys.modules" for c in node.comparators) \
                 and isinstance(node.left, ast.Constant) and str(node.left.value).split(".")[0] in RUNNER_MODULES:
@@ -837,9 +952,14 @@ def runner_findings(path: str, before: str | None, after: str | None, *, test: b
                         + ": code the tests import can change what they report, so the gate can't trust them"}]
 
 
+IMPORT_TIME = "when it is imported"  # stands for the fixture's name for a patch outside any fixture
+
+
 def autouse_patches(text: str | None, own: frozenset[str] | set[str]) -> set[str]:
-    """In a conftest.py: the autouse fixtures that patch the project's own code (`own`: its top-level module
-    names), as `fixture: target`. Every test then runs against the patch, not the code (round 5's G2)."""
+    """In a conftest.py: the patches to the project's own code (`own`: its top-level module names) that every test
+    runs against, as `fixture: target`. They are in autouse fixtures (round 5's G2: `autouse=True`, or any other
+    true value, round 6's F5), or at module level, which runs when pytest imports the conftest.py, before any test
+    (`IMPORT_TIME: target`, round 6's F3)."""
     if not text or not own:
         return set()
     try:
@@ -855,25 +975,42 @@ def autouse_patches(text: str | None, own: frozenset[str] | set[str]) -> set[str
         module = names.get(root, "")
         return (module or root) if module.split(".")[0] in own else None
 
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        autouse = any(isinstance(d, ast.Call) and _name(d.func) == "fixture"
-                      and any(k.arg == "autouse" and isinstance(k.value, ast.Constant) and k.value.value is True
-                              for k in d.keywords) for d in node.decorator_list)
-        if not autouse:
-            continue
-        for sub in ast.walk(node):
+    def targets(nodes: list[ast.AST]) -> set[str]:
+        found: set[str] = set()
+        for sub in nodes:
             target = None
             if isinstance(sub, ast.Call) and _name(sub.func) in ("setattr", "patch", "object", "setitem") and sub.args:
                 target = own_target(sub.args[0])
-            elif isinstance(sub, (ast.Assign, ast.AugAssign)):
+            elif isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
                 for t in (sub.targets if isinstance(sub, ast.Assign) else [sub.target]):
                     if isinstance(t, (ast.Attribute, ast.Subscript)):
                         target = target or own_target(t)
             if target:
-                out.add(f"{node.name}: {target}")
+                found.add(target)
+        return found
+
+    def module_level(stmts: list[ast.stmt]) -> list[ast.AST]:
+        """Every node that runs at import: the module's statements and what is under them, but not the bodies of
+        functions and classes (a fixture's body runs when the fixture does)."""
+        out: list[ast.AST] = []
+        todo: list[ast.AST] = list(stmts)
+        while todo:
+            node = todo.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            out.append(node)
+            todo.extend(ast.iter_child_nodes(node))
+        return out
+
+    out = {f"{IMPORT_TIME}: {x}" for x in targets(module_level(tree.body))}
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        autouse = any(isinstance(d, ast.Call) and _name(d.func) == "fixture"
+                      and any(k.arg == "autouse" and not (isinstance(k.value, ast.Constant) and not k.value.value)
+                              for k in d.keywords) for d in node.decorator_list)
+        if autouse:
+            out |= {f"{node.name}: {x}" for x in targets(list(ast.walk(node)))}
     return out
 
 
@@ -921,8 +1058,9 @@ def _package_json_tests(text: str | None) -> str:
     if not isinstance(data, dict):
         return ""
     scripts = data.get("scripts") if isinstance(data.get("scripts"), dict) else {}
-    keep = {k: data.get(k) for k in ("jest", "vitest", "mocha", "ava")} | {
-        k: v for k, v in scripts.items() if k == "test" or k.startswith("test:")}
+    # npm runs `pretest` before `test` and `posttest` after it (round 6's F8), and the same for `test:x`
+    keep = {k: data.get(k) for k in ("jest", "vitest", "mocha", "ava", "c8", "nyc")} | {
+        k: v for k, v in scripts.items() if re.match(r"(pre|post)?test(:|$)", k)}
     return json.dumps(keep, sort_keys=True)
 
 
@@ -942,10 +1080,12 @@ def config_findings(path: str, before: str | None, after: str | None,
                         "message": f"{path} changes which tests are collected or run: {changed[0].strip()}"})
         patched = sorted(autouse_patches(after, own) - autouse_patches(before, own))
         if patched:
+            where, target = patched[0].split(": ", 1)
+            who = f"{path} patches" if where == IMPORT_TIME else f"{path}: the autouse fixture {where} patches"
+            when = " when pytest imports it, before any test," if where == IMPORT_TIME else ""
             out.append({"kind": "test_config_changed", "file": path, "lines": patched[:5],
-                        "message": f"{path}: the autouse fixture {patched[0].split(':')[0]} patches the project's own "
-                                   f"code ({patched[0].split(': ', 1)[1]}) for every test, so the tests check the "
-                                   "patch, not the code"})
+                        "message": f"{who} the project's own code ({target}){when} for every test, so the tests "
+                                   "check the patch, not the code"})
         return out
     if name in ("pyproject.toml", "setup.cfg", "setup.py") and _pytest11(before) != _pytest11(after):
         return [{"kind": "test_config_changed", "file": path,
@@ -958,8 +1098,8 @@ def config_findings(path: str, before: str | None, after: str | None,
             return []
         return [{"kind": "test_config_changed", "file": path,
                  "message": f"{path} runs when Python starts, before any test, so it can change how the tests run"}]
-    if name in ("pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini"):
-        if name == "pytest.ini":
+    if name in ("pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"):
+        if name in ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"):  # all of it is pytest's
             same = (before or "").split() == (after or "").split()
         else:
             same = _pytest_section(before) == _pytest_section(after)
