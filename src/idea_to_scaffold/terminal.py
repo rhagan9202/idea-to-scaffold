@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 import os
+from typing import IO
 
 
-def is_terminal(fd: int) -> bool:
-    """Whether `fd` is a terminal that a person types at. On Windows `isatty` is true of any character device,
+def is_terminal(fd: int | IO) -> bool:
+    """Whether `fd` (a file descriptor, or a stream such as sys.stdout) is a terminal that a person types at. A
+    stream with no descriptor (a test's captured output) isn't one. On Windows `isatty` is true of any character device,
     NUL included, and NUL is what a tool usually gives a command as its stdin, so there the handle must also be a
     console."""
     try:
+        if not isinstance(fd, int):
+            fd = fd.fileno()
         if not os.isatty(fd):
             return False
         return os.name != "nt" or _windows_console(fd)
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         return False
 
 

@@ -316,7 +316,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `bad_review` | 1 | `review --reply`: the reply doesn't match the reply schema | `problems` |
 | `bad_status` | 1 | the status isn't a backlog status, or the item's status doesn't allow the command | `status` |
 | `bad_title` | 1 | `propose`: a proposal needs a title |  |
-| `base_untrusted` | 7 | `land`: the integration branch has commits that `its` didn't record and that aren't on the remote; a person looks, then `land --accept-base` trusts them | `integration_branch`, `commits` |
+| `base_untrusted` | 7 | `land`, and `gate` run by the lead: the integration branch has commits that `its` didn't record and that aren't on the remote; a person looks, then `land --accept-base` trusts them | `integration_branch`, `commits` |
 | `behind_remote` | 1 | `start` on the integration branch: it is behind its remote copy, so its backlog is stale; pull first | `branch`, `base`, `behind` |
 | `blocked` | 4 | `start`: a dependency isn't done | `blocked_by` |
 | `check_failed` | 5 | `done`, `gate`: a check failed | `checks` |
@@ -371,13 +371,14 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `overlap` | 6 | `start`: the item may change the same files as one already running | `overlaps`, `touches_listed`, `overlapping_touches` |
 | `placeholder` | 1 | the item has a placeholder ID; `its promote` gives it a permanent one |  |
 | `push_failed` | 11 | `land --push`: the branches landed locally, but the push failed; the payload has what landed, with `pushed: false`, and the claims stay until a push holds them | `landed` |
-| `repo_config_changed` | 7 | `land`: the repository's git config names programs or remotes that changed since `its` recorded it; a person looks, then `land --accept-base` records them | `keys` |
+| `repo_config_changed` | 7 | `land`, and `gate` run by the lead: the repository's git config names programs or remotes that changed since `its` recorded it; a person looks, then `land --accept-base` records them | `keys` |
 | `result_mismatch` | 1 | `done --result`: the result is for another item | `result_id`, `result_file` |
 | `review_not_passed` | 5 | `review --reply`: the review didn't pass (changes requested, or inconclusive) | `outcome` |
 | `scaffold_failed` | 1 | `scaffold`: the package can't be loaded or scaffolded (not ready, or the target is in the way) |  |
 | `status_changed` | 1 | `done`: the item's status changed while its checks ran (a `block`, say), and that change is kept | `status`, `was` |
 | `test_changes` | 12 | `done`, `gate`: the done gate refused the branch's test changes (tests, test config, or how the item is verified); the lead waives them with `its waive <ID> --test-changes` | `findings`, `warnings` |
 | `too_many_candidates` | 1 | `adopt`: the item has `gate.max_candidates` candidate branches already | `candidates`, `max_candidates` |
+| `trust_record_unreadable` | 7 | `land`, `gate`: the record of which integration-branch commits `its` trusts can't be read, or is gone for a branch `its` recorded before; a person looks, then `land --accept-base` writes it again | `integration_branch` |
 | `uncovered` | 1 | `validate --trace`: a Must acceptance criterion has no test that names it | `uncovered` |
 | `usage` | 2 | the command line is wrong |  |
 | `use_done` | 1 | `set-status`: an item becomes done only through `its done` or `its land`, which run the gate |  |
@@ -753,7 +754,9 @@ or Codex in each; it never launches an agent itself.
     brief` refuses an item whose held-out tests are committed in the folder
     (`held_out_in_clone`, exit 12), since the agent's clone would have them,
     and `its adopt` warns. `folder` allows the folder, as before. The brief
-    then says only that held-out tests exist, kept outside the repository.
+    then says only that held-out tests exist, kept where a clone doesn't fetch
+    them, and that the agent must not look for them (phase 19: it said "outside
+    the repository", which the default store isn't).
     The ref is held out from a clone, not from someone who asks for it: an
     agent whose token can read the repository can fetch it by name. To hold
     the tests out of its reach too, keep the store in a repository the agent
@@ -1050,7 +1053,11 @@ or Codex in each; it never launches an agent itself.
     yet, only the keys that run a program and `info/attributes` are refused.
     After a person has looked (`git config --list --show-scope`), `its land
     --accept-base` records them, and `its status` warns
-    (`repo_config_changed`) until then. `its gate` in CI doesn't check it: a
+    (`repo_config_changed`) until then. `its gate` run by the lead checks it
+    the same way (phase 19), and also refuses `base_untrusted` when the base
+    has a trust record and holds commits nothing vouches for: it checks a
+    merge out and reads its rules from the base, as land does. `its gate` in
+    CI (`CI` or `GITHUB_ACTIONS` set, nothing recorded) doesn't check them: a
     fresh clone holds no config an agent wrote.
   - **The integration branch is checked, not assumed.** A worktree shares the
     lead's refs, so an agent can move the integration branch (`git
@@ -1071,6 +1078,15 @@ or Codex in each; it never launches an agent itself.
     says which case applied. `its status` warns (`main_moved`). A commit the
     lead made by hand counts as untrusted until it is pushed or accepted:
     nothing in git tells it apart from an agent's.
+  - **The record fails closed** (phase 19). A `trust.json` that is there but
+    can't be read, or that has nothing for a branch `its` marked as recorded
+    before (`refs/its/trusted/<branch>`, outside the state folder), is not
+    first use: `its land` refuses (`trust_record_unreadable`, exit 7) and
+    `its status` warns, until a person looks and runs `its land
+    --accept-base`, which writes the record again. A land whose record of the
+    new tip can't be written says so (`trust_not_recorded` in the landed
+    item's `warnings`). The marker is a ref, which a worktree can delete too;
+    the sandbox below is what keeps both out of an agent's reach.
   - **What this doesn't cover.** `its land` runs the branch's code as the
     lead: `commands.setup`, the checks and the code under test. The
     allow-listed environment keeps tokens in the lead's shell away from that

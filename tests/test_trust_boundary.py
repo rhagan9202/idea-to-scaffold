@@ -112,12 +112,16 @@ def test_a_background_process_holding_the_output_doesnt_hold_the_check(tmp_path:
     assert result["passed"] and "timed_out" not in result
 
 
-def test_a_failed_check_keeps_the_end_of_its_output(tmp_path: Path, monkeypatch):
+def test_a_failed_check_keeps_the_start_and_the_end_of_its_output(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(checks, "OUTPUT_READ", 4096)
     code = "import sys; [print('line', i) for i in range(5000)]; sys.exit(2)"
     result = run_check(Check("test", f'"{sys.executable}" -c "{code}"'), tmp_path)
     lines = result["output"].split("\n")
-    assert result["exit_code"] == 2 and len(lines) == checks.OUTPUT_TAIL and lines[-1] == "line 4999"
+    assert result["exit_code"] == 2 and len(lines) == checks.OUTPUT_HEAD + 1 + checks.OUTPUT_TAIL
+    assert lines[0] == "line 0" and lines[checks.OUTPUT_HEAD] == "... output left out ..." and lines[-1] == "line 4999"
+    code = "import sys; [print('line', i) for i in range(100)]; sys.exit(2)"  # a linter's errors come first
+    lines = run_check(Check("lint", f'"{sys.executable}" -c "{code}"'), tmp_path)["output"].split("\n")
+    assert lines[0] == "line 0" and lines[checks.OUTPUT_HEAD] == "... 40 line(s) left out ..." and lines[-1] == "line 99"
 
 
 # --- S1: a hook the agent plants in the shared git folder never runs in the lead's land -----------------------------

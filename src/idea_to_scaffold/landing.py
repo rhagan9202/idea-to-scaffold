@@ -285,6 +285,15 @@ def check_base(pkg: Package, base: str, remote: str | None, *, accept: bool = Fa
         left = trust.untrusted(root, base, "HEAD", remote, asked)
     except gitx.GitError as exc:
         raise WorkError("git_error", f"couldn't read {base}'s history: {exc}") from exc
+    except trust.RecordUnreadable as exc:
+        if accept and write and trust.record(root, base, "HEAD"):
+            return "accepted"
+        raise WorkError(
+            "trust_record_unreadable",
+            f"its can't tell which of {base}'s commits it trusts: {exc}. Code a land ran, or an agent, can do this to "
+            f"let a moved {base} through as if nothing were recorded; look at {base} (git log {base}), make sure the "
+            "record is a file its can write, then run its land --accept-base", EXIT_NOT_LANDED,
+            {"integration_branch": base}) from exc
     if left is None or (left and accept):
         if write:
             trust.record(root, base, "HEAD")
@@ -299,6 +308,14 @@ def check_base(pkg: Package, base: str, remote: str | None, *, accept: bool = Fa
         f"({left[0]}{', ...' if len(left) > 1 else ''}{unreached}). An agent's worktree can move {base}, and its "
         f"local copy of the remote's, and {base} holds the gate's rules; look at them (git log {base}), then run its "
         "land --accept-base if they are yours", EXIT_NOT_LANDED, {"integration_branch": base, "commits": left})
+
+
+def _moved(root: Path, base: str, before: str, remote: str | None) -> bool:
+    """Whether the integration branch holds commits `its` doesn't trust, or the record can't say."""
+    try:
+        return bool(trust.untrusted(root, base, before, remote))
+    except trust.RecordUnreadable:
+        return True
 
 
 def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run: bool,
@@ -340,7 +357,7 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     if dry_run:
         return {**result, "reason": "dry_run", "message": "would land"}
     before = _git(root, "rev-parse", "HEAD").stdout.strip()
-    if trust.untrusted(root, integration_branch(pkg), before, remote):  # moved since land checked it
+    if _moved(root, integration_branch(pkg), before, remote):  # moved since land checked it
         return {**result, "reason": "base_untrusted",
                 "message": f"{integration_branch(pkg)} moved to a commit its didn't make while landing; run its land "
                            "again to see it"}
@@ -369,9 +386,15 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
             return {**result, "reason": "checkout_blocked", "checks": checks,
                     "message": "the merged result passed, but your checkout couldn't be moved to it: "
                                f"{ff.stderr.strip() or ff.stdout.strip()}"}
-        trust.record(root, integration_branch(pkg), commit)
+        recorded = trust.record(root, integration_branch(pkg), commit)
     refresh_mirror(pkg)
-    return {**result, "landed": True, "commit": commit, "checks": checks, "warnings": inspection.warnings,
+    warnings = list(inspection.warnings)
+    if not recorded:
+        warnings.append({"kind": "trust_not_recorded",
+                         "message": f"{claim.id} landed, but its couldn't record the new tip as trusted (the state "
+                                    "folder can't be written); the next land will refuse until a person runs its land "
+                                    "--accept-base"})
+    return {**result, "landed": True, "commit": commit, "checks": checks, "warnings": warnings,
             "held_out": checked["held_out"], "reverified": checked["reverified"], "review": approved,
             "red_on_parent": checked["red_on_parent"], "strength": checked.get("strength"),
             "checks_skipped": None if (verify and pkg.repo_layout) else

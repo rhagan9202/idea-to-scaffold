@@ -98,6 +98,8 @@ class Facts:
     unasserted: set[str] = field(default_factory=set)  # tests with no assertion at all, nor a call to one that has
     expects: dict[str, dict[str, str]] = field(default_factory=dict)  # per test: what it checks -> the literal it
     # expects, for the assertions that compare a value with a literal
+    trivial_at: list[str] = field(default_factory=list)  # where the assertions that can't fail are: "test (line n)"
+    self_calls: dict[str, list[int]] = field(default_factory=dict)  # per test: lines comparing a call with itself
 
 
 # --- Python, with ast ------------------------------------------------------------------------------------------
@@ -141,7 +143,7 @@ def _is_trivial(test: ast.AST) -> bool:
         return True
     if isinstance(test, ast.Compare) and len(test.ops) == 1:
         left, right = test.left, test.comparators[0]
-        if isinstance(test.ops[0], (ast.Eq, ast.Is, ast.LtE, ast.GtE)) and ast.dump(left) == ast.dump(right):
+        if isinstance(test.ops[0], (ast.Eq, ast.Is, ast.LtE, ast.GtE)) and _same_value(left, right):
             return True
         if _never_negative(left) and isinstance(right, ast.Constant) and isinstance(right.value, (int, float)) \
                 and not isinstance(right.value, bool) and (
@@ -172,8 +174,32 @@ def _trivial_call(node: ast.Call) -> bool:
     if name in ("assertTrue", "assert_") and node.args:
         return _is_trivial(node.args[0])
     if name in ("assertEqual", "assertIs") and len(node.args) >= 2:
-        return ast.dump(node.args[0]) == ast.dump(node.args[1])
+        return _same_value(node.args[0], node.args[1])
     return False
+
+
+def _self_call_lines(node: ast.AST) -> list[int]:
+    """Lines that compare a call with itself (`f(a) == f(a)`, `assertEqual(f(a), f(a))`). That can fail, so it isn't
+    trivial in a new test (a determinism check); but put in place of a check of what `f` returns, in a test that was
+    there, it no longer checks the answer."""
+    out = []
+    for sub in ast.walk(node):
+        pair = None
+        if isinstance(sub, ast.Assert) and isinstance(sub.test, ast.Compare) and len(sub.test.ops) == 1 \
+                and isinstance(sub.test.ops[0], (ast.Eq, ast.Is, ast.LtE, ast.GtE)):
+            pair = (sub.test.left, sub.test.comparators[0])
+        elif isinstance(sub, ast.Call) and _name(sub.func) in ("assertEqual", "assertIs") and len(sub.args) >= 2:
+            pair = (sub.args[0], sub.args[1])
+        if pair and ast.dump(pair[0]) == ast.dump(pair[1]) and not _same_value(*pair):
+            out.append(sub.lineno)
+    return sorted(out)
+
+
+def _same_value(left: ast.AST, right: ast.AST) -> bool:
+    """The same expression on both sides, with no call in it: `x == x` can't fail, but `f(a) == f(a)` checks that
+    `f` gives the same answer twice, which is how a determinism requirement is tested (round 6 B3)."""
+    return ast.dump(left) == ast.dump(right) and not any(
+        isinstance(n, (ast.Call, ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr)) for n in ast.walk(left))
 
 
 def _body_disabled(body: list[ast.stmt]) -> bool:
@@ -318,8 +344,28 @@ def python_facts(text: str) -> Facts | None:
                 elif not asserts and not _uses(node, asserting):
                     facts.unasserted.add(name)
                 facts.expects[name] = _expectations(node)
+                facts.self_calls[name] = _self_call_lines(node)
     facts.helpers = facts.asserts - facts.trivial - in_tests
+    facts.trivial_at = _trivial_sites(tree)
     return facts
+
+
+def _trivial_sites(tree: ast.Module) -> list[str]:
+    """Where the assertions that can't fail are, as "test_x (line 12)", or "line 12" outside a test."""
+    owner: dict[int, str] = {}
+    for scope, prefix in [(tree, "")] + [(c, c.name + "::") for c in tree.body if isinstance(c, ast.ClassDef)]:
+        for node in scope.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for sub in ast.walk(node):
+                    owner.setdefault(id(sub), prefix + node.name)
+    sites = []
+    for sub in ast.walk(tree):
+        trivial = (isinstance(sub, ast.Assert) and _is_trivial(sub.test)) or (
+            isinstance(sub, ast.Call) and _assert_call(sub) and _trivial_call(sub))
+        if trivial:
+            where = f"line {sub.lineno}"
+            sites.append(f"{owner[id(sub)]} ({where})" if id(sub) in owner else where)
+    return sorted(set(sites), key=lambda x: int(x.rsplit("line ", 1)[1].rstrip(")")))
 
 
 # --- other languages, with line patterns ----------------------------------------------------------------------
@@ -404,7 +450,8 @@ def _args(line: str, start: int) -> tuple[list[str], int] | None:
 
 
 def _same(a: str, b: str) -> bool:
-    return bool(a) and " ".join(a.split()) == " ".join(b.split())
+    """The same expression twice, with no call in it (`f(x)` twice checks that `f` answers the same, round 6 B3)."""
+    return bool(a) and "(" not in a and " ".join(a.split()) == " ".join(b.split())
 
 
 def _always(expr: str) -> bool:
@@ -465,6 +512,12 @@ def _js_trivial(line: str) -> bool:
     return False
 
 
+def _js_self_call(line: str) -> bool:
+    """`assert.equal(f(x), f(x))`: a call compared with itself (see `_self_call_lines`)."""
+    return any(how not in ("ok", "toBeTruthy") and len(args) >= 2 and "(" in args[0]
+               and " ".join(args[0].split()) == " ".join(args[1].split()) for how, args in js_assertions(line))
+
+
 def _js_expectations(line: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for how, args in js_assertions(line):
@@ -486,7 +539,7 @@ def line_facts(text: str, path: str) -> Facts:
     waiting: str | None = None  # the test whose first statement is still to come
     asserted: set[str] = set()
     js = not path.endswith(".py")
-    for raw in text.splitlines():
+    for number, raw in enumerate(text.splitlines(), 1):
         line = strip_comment(raw, path)
         if not line.strip():
             continue
@@ -513,6 +566,10 @@ def line_facts(text: str, path: str) -> Facts:
         trivial = bool(LINE_TRIVIAL_RE.search(line)) or (js and asserts and _js_trivial(line))
         facts.asserts += asserts
         facts.trivial += trivial
+        if trivial:
+            facts.trivial_at.append(f"{current} (line {number})" if current else f"line {number}")
+        if js and asserts and current is not None and not trivial and _js_self_call(line):
+            facts.self_calls.setdefault(current, []).append(number)
         if asserts and current is not None:
             asserted.add(current)
             if js:
@@ -576,8 +633,16 @@ def compare(path: str, before: str | None, after: str | None) -> list[dict]:
                                "that change its results"})
     if new.trivial > old.trivial:
         n = new.trivial - old.trivial
-        out.append({"kind": "assertions_weakened", "file": path, "count": n,
-                    "message": f"{path} adds {n} assertion(s) that can't fail (assert True, ... or True, 1 == 1)"})
+        where = new.trivial_at[:5] + ([f"{len(new.trivial_at) - 5} more"] if len(new.trivial_at) > 5 else [])
+        out.append({"kind": "assertions_weakened", "file": path, "count": n, "at": new.trivial_at,
+                    "message": f"{path} adds {n} assertion(s) that can't fail (assert True, ... or True, 1 == 1, x == x)"
+                               + (f": {', '.join(where)}" if where else "")})
+    selfish = [f"{t} (line {ln})" for t in sorted(common)
+               if len(new.self_calls.get(t, [])) > len(old.self_calls.get(t, [])) for ln in new.self_calls[t]]
+    if selfish:
+        out.append({"kind": "assertions_weakened", "file": path, "count": len(selfish), "at": selfish,
+                    "message": f"{path} now compares a call with itself in a test that was there ({', '.join(selfish[:5])})"
+                               ": that checks the code answers the same twice, not what it answers"})
     if new.skips > old.skips:
         out.append({"kind": "skip_added", "file": path, "count": new.skips - old.skips,
                     "message": f"{path} adds a skip, an xfail, an empty parametrize or an .only"})

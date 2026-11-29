@@ -56,7 +56,7 @@ TEST_KINDS = ("test_deleted", "assertions_removed", "skip_added", "verify_change
               "item_changed", "other_item_changed", "agent_config_changed", "assertions_weakened", "test_disabled",
               "test_config_changed", "acceptance_changed", "tests_pass_on_parent", "test_removed",
               "no_test_report", "failures_hidden", "no_tests_ran", "tests_skipped", "proposal_invalid",
-              "test_without_assertion", "runner_tampering")
+              "test_without_assertion", "runner_tampering", "tree_changed_by_check")
 SCOPE_KINDS = ("outside_touches", "touches_changed", "no_changes", "no_touches")
 DEPENDENCY_KINDS = ("dependency_added",)
 # What `its waive --<group>` waives.
@@ -85,7 +85,7 @@ DEFAULT_MODES = {"assertions_weakened": "warn", "test_disabled": "warn", "test_c
                  "tests_pass_on_parent": "warn", "no_test_report": "warn", "tests_skipped": "warn",
                  "dependency_added": "warn", "test_without_assertion": "warn", "runner_tampering": "warn",
                  "no_touches": "warn"}
-RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_ran"}
+RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_ran", "tree_changed_by_check"}
 # Findings that only ever inform: always `mode: warn`, whatever package.yaml says. `ignored_files`: files under the
 # item's scope that git ignores, so the checks ran without them (`its done`); `red_by_import_only`: the new tests
 # fail on the parent only because they can't import there, which shows nothing either way; `stale_base`: `its gate`

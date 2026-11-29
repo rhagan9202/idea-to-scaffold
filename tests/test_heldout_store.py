@@ -64,7 +64,7 @@ def test_a_briefed_items_held_out_tests_are_absent_from_the_agents_clone(repo: P
     stored(repo, capsys, {"T-2.1/test_store_held_out.py": STORE})
     code, out = run_json(capsys, "brief", "T-2.1", str(repo))
     assert code == 0 and out["held_out_in"] == ["store"], out
-    assert "kept outside the repository" in out["brief"] and "tests/acceptance" not in out["brief"]
+    assert "not in your checkout" in out["brief"] and "tests/acceptance" not in out["brief"]
 
     clone = tmp_path / "agent-clone"
     git(tmp_path, "clone", "-q", str(remote), str(clone))
@@ -173,11 +173,16 @@ def test_new_code_holding_values_only_the_held_out_tests_have_is_noted(repo: Pat
     vendor_branch(remote, tmp_path, "claude/store", {
         "src/streak/store.py": "def greet(name):\n    return 'Welcome back, Ada! Day 4217'\n"})
     assert run_json(capsys, "adopt", "claude/store", "T-2.1", str(repo))[0] == 0
+    for flags, shown in (((), False), (("--show-held-out",), True)):  # what CI prints keeps the values back
+        _, out = run_json(capsys, "gate", "origin/claude/store", str(repo), "--id", "T-2.1", *flags)
+        copied = [w for w in out["warnings"] if w["kind"] == "acceptance_literal_copied"]
+        assert copied and ("values" in copied[0]) == shown, out
     code, out = run_json(capsys, "land", "--dir", str(repo))
     assert code == 0 and out["landed"], out  # warn-first: it lands, and the lead is told
     copied = [w for w in out["landed"][0]["warnings"] if w["kind"] == "acceptance_literal_copied"]
     assert copied and copied[0]["files"] == ["src/streak/store.py"] and copied[0]["count"] == 1, out
     assert "Welcome back" not in copied[0]["message"] and "4217" not in copied[0]["message"]
+    assert copied[0]["values"] == ["Welcome back, Ada! Day 4217"]  # for the lead, who wrote them (round 6 B7)
 
 
 def test_gate_in_ci_runs_the_stored_tests_once_the_store_is_fetched(repo: Path, remote: Path,  # noqa: F811

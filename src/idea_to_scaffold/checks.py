@@ -45,7 +45,8 @@ from .backlog import BacklogItem
 from .package import Package
 from .stacks import PYTEST, RUNNERS, Runner, ended_early, runner_for
 
-OUTPUT_TAIL = 40          # lines of a failed check's output to keep
+OUTPUT_HEAD = 20          # first lines of a check's output to keep
+OUTPUT_TAIL = 40          # last lines of a check's output to keep
 REPORT_LIMIT = 64 << 20   # bytes of JUnit XML read at most
 LIST_LIMIT = 20           # test names kept in a finding or a summary
 OUTPUT_READ = 256 << 10   # bytes of a check's output read back (its end)
@@ -253,14 +254,25 @@ def kill_tree(proc: subprocess.Popen) -> None:
 
 
 def _tail(sink) -> str:
-    """The last `OUTPUT_TAIL` lines of what a check wrote, read from the end of its output file."""
+    """What a check wrote, cut down: the first `OUTPUT_HEAD` lines and the last `OUTPUT_TAIL`. A linter or compiler
+    prints its errors first and a summary last, so the tail alone was the summary (round 6 B6); a test runner puts
+    its failures near the end."""
     size = sink.seek(0, os.SEEK_END)
+    sink.seek(0)
+    head = sink.read(min(size, OUTPUT_READ)).decode("utf-8", errors="replace").replace("\r\n", "\n")
+    first = head.rstrip("\n").split("\n")
     sink.seek(max(0, size - OUTPUT_READ))
     data = sink.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
     lines = data.rstrip("\n").split("\n")
     if size > OUTPUT_READ:
         lines = lines[1:]  # the first line was cut part way through
-    return "\n".join(lines[-OUTPUT_TAIL:])
+        first = first[:-1]
+    if size <= OUTPUT_READ and len(lines) <= OUTPUT_HEAD + OUTPUT_TAIL:
+        return "\n".join(lines)
+    if size <= OUTPUT_READ:
+        left = len(lines) - OUTPUT_HEAD - OUTPUT_TAIL
+        return "\n".join([*lines[:OUTPUT_HEAD], f"... {left} line(s) left out ...", *lines[-OUTPUT_TAIL:]])
+    return "\n".join([*first[:OUTPUT_HEAD], "... output left out ...", *lines[-OUTPUT_TAIL:]])
 
 
 def read_report(path: Path, runner: Runner = PYTEST, cwd: Path | None = None) -> dict:

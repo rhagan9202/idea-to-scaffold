@@ -38,7 +38,10 @@ FAILURES = ("check_failed", "gate_error", "no_fork_point", "test_changes", "depe
             "no_changes")  # the outcomes of `done`, `land` and `gate` that end an attempt at the item
 KEPT_TESTS = 20
 KEPT_MESSAGES = 10
-KEPT_ERROR_LINES = 5  # the last lines of a check's output, when it wrote no test report
+KEPT_ERROR_LINES = 5  # lines of a check's output, when it wrote no test report: the first that look like errors
+# (`path:12:5: F401 ...`, `error: ...`, `ValueError: ...`), else the last lines. A linter's summary comes last, so
+# the tail alone was the summary, not the errors (round 6 B6).
+ERROR_LINE_RE = re.compile(r":\d+(:\d+)?:?\s|\berror\b|\w(Error|Exception):|^E\s|\bFAIL(ED)?\b", re.IGNORECASE)
 COMPARABLE = 20  # items a group needs before its rate is compared with another's
 
 
@@ -92,7 +95,7 @@ def record(pkg: Package, item: str, event: str, outcome: str, **fields) -> None:
 def failure_fields(checks: list[dict] | None, findings: list[dict] | None, *, acceptance: str | None = None) -> dict:
     """What a failed attempt records for `its brief --retry`: the failing checks, the failing tests their test
     reports name, the findings' messages, and the first error lines (`errors`): why each failing test failed, from
-    the test report, or the last lines of a check's output when it wrote none (B12: `ENOENT: no such file` says what
+    the test report, or the first error lines of a check's output when it wrote none (B12: `ENOENT: no such file` says what
     "verify failed" doesn't). Nothing from the held-out tests in `acceptance` (the folder) goes in `errors`: their
     messages hold the expected values."""
     failing = [c for c in checks or [] if not c.get("passed")]
@@ -118,8 +121,9 @@ def error_lines(failing: list[dict], acceptance: str | None) -> list[str]:
         output = str(check.get("output") or "")
         if folder and folder.strip("/") in output:  # it ran held-out tests, and can't be told apart from them
             continue
-        tail = [ln.strip() for ln in output.splitlines() if ln.strip()][-KEPT_ERROR_LINES:]
-        out += [f"{check['name']}: {ln[:200]}" for ln in tail]
+        lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+        picked = [ln for ln in lines if ERROR_LINE_RE.search(ln)][:KEPT_ERROR_LINES] or lines[-KEPT_ERROR_LINES:]
+        out += [f"{check['name']}: {ln[:200]}" for ln in picked]
     return out[:KEPT_MESSAGES]
 
 
@@ -166,6 +170,19 @@ def failures(pkg: Package, item: str) -> list[dict]:
             seen.pop(key, None)
             seen[key] = e
     return list(seen.values())
+
+
+def carry_gate_failures(pkg: Package, item: str, entries: list[dict], tip: str, run: str) -> None:
+    """The lead's `its gate` of a vendor branch before `its adopt` claimed it is that agent's first attempt: copy
+    its failures of `tip` (gated outside any run, or in a run that is over) into the run the adoption started, so
+    `its brief --retry` has them (round 6 B5: the README's own order, gate then adopt, lost them)."""
+    since = max((n for n, e in enumerate(entries) if e.get("event") == "land" and e.get("outcome") == "landed"),
+                default=-1)
+    for e in entries[since + 1:]:
+        if e.get("event") == "gate" and e.get("head") == tip and e.get("run") != run and is_failure(e):
+            record(pkg, item, "gate", e["outcome"], **{k: v for k, v in e.items()
+                                                       if k not in ("ts", "item", "event", "outcome", "run")},
+                   run=run, carried=e.get("ts"))
 
 
 def read(pkg: Package) -> list[dict]:
@@ -239,8 +256,8 @@ def _hours(since: str | None, until: str | None) -> float | None:
 
 def _flow(records: list[dict]) -> dict:
     """How the item's work flowed, from the run that landed last: `lead_time_h` from its start (or adopt) to land,
-    `wait_h` from when the lead had it to land (done on the branch; for an adopted item, the adopt of the candidate
-    that landed), and `review_wait_h` from then to its first review. `reopened`: started again after it landed."""
+    `wait_h` from when the lead had it to land (the last done on the branch; for an adopted item, the adopt of the
+    candidate that landed), and `review_wait_h` from then to its first review. `reopened`: started again after it landed."""
     out = {"lead_time_h": None, "wait_h": None, "review_wait_h": None, "reopened": False}
     lands = [e for e in records if e.get("event") == "land" and e.get("outcome") == "landed"]
     if not lands:
@@ -255,8 +272,8 @@ def _flow(records: list[dict]) -> dict:
         ready = next((e["ts"] for e in scope if e.get("event") == "adopt" and e.get("branch") == landed.get("branch")),
                      None)
     else:
-        ready = next((e["ts"] for e in scope if e.get("event") == "done" and e.get("outcome") == "passed"
-                      and not e.get("check_only")), None)
+        ready = next((e["ts"] for e in reversed(scope) if e.get("event") == "done" and e.get("outcome") == "passed"
+                      and not e.get("check_only")), None)  # the last: rework after a failed land is the agent's
     review = next((e["ts"] for e in scope if e.get("event") == "review" and ready and e["ts"] >= ready), None)
     out.update(lead_time_h=_hours(start, landed["ts"]), wait_h=_hours(ready, landed["ts"]),
                review_wait_h=_hours(ready, review))
@@ -341,6 +358,17 @@ def stats(pkg: Package, reverted: set[str] | frozenset[str] = frozenset()) -> di
                 refusals[kind] += 1
             if outcome == "check_failed":
                 refusals["check_failed"] += 1
+        if event == "land" and passed is None and outcome in FAILURES and not e.get("collateral"):
+            # a claim branch that passed done and then failed land: that attempt failed (round 6 S2)
+            if it["passed"]:
+                it["passed"] -= 1
+                it["failed"] += 1
+                if it["first_try"] and it["passed"] == 0 and it["failed"] == 1:
+                    it["first_try"] = False
+                for kind in e.get("findings", []):
+                    refusals[kind] += 1
+                if outcome == "check_failed":
+                    refusals["check_failed"] += 1
         if event == "block":
             it["blocked"] += 1
         elif event == "review":

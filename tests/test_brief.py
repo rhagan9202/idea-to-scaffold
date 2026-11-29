@@ -59,7 +59,7 @@ def test_a_brief_carries_the_item_the_requirements_and_the_rules(repo: Path, cap
     assert "## If something is wrong with the item" in text and "That is a good outcome, not a failure" in text
     assert "the code wins" in text and "They are evidence that the requirements are met, not the goal" in text
     assert "must pass" not in text
-    assert "Held-out acceptance tests, kept outside the repository, check this item's requirements" in text
+    assert "Held-out acceptance tests, not in your checkout, check this item's requirements" in text
     assert out["held_out"] and out["held_out_in"] == ["store"]
     assert [c["name"] for c in out["checks"]] == ["test", "lint"] and all(c["command"] in text for c in out["checks"])
     assert "tests/acceptance" not in text  # where the held-out tests live isn't said
