@@ -754,7 +754,9 @@ or Codex in each; it never launches an agent itself.
     brief` refuses an item whose held-out tests are committed in the folder
     (`held_out_in_clone`, exit 12), since the agent's clone would have them,
     and `its adopt` warns. `folder` allows the folder, as before. The brief
-    then says only that held-out tests exist, kept outside the repository.
+    then says only that held-out tests exist, kept where a clone doesn't fetch
+    them, and that the agent must not look for them (phase 19: it said "outside
+    the repository", which the default store isn't).
     The ref is held out from a clone, not from someone who asks for it: an
     agent whose token can read the repository can fetch it by name. To hold
     the tests out of its reach too, keep the store in a repository the agent

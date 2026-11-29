@@ -256,8 +256,8 @@ def _hours(since: str | None, until: str | None) -> float | None:
 
 def _flow(records: list[dict]) -> dict:
     """How the item's work flowed, from the run that landed last: `lead_time_h` from its start (or adopt) to land,
-    `wait_h` from when the lead had it to land (done on the branch; for an adopted item, the adopt of the candidate
-    that landed), and `review_wait_h` from then to its first review. `reopened`: started again after it landed."""
+    `wait_h` from when the lead had it to land (the last done on the branch; for an adopted item, the adopt of the
+    candidate that landed), and `review_wait_h` from then to its first review. `reopened`: started again after it landed."""
     out = {"lead_time_h": None, "wait_h": None, "review_wait_h": None, "reopened": False}
     lands = [e for e in records if e.get("event") == "land" and e.get("outcome") == "landed"]
     if not lands:
@@ -272,8 +272,8 @@ def _flow(records: list[dict]) -> dict:
         ready = next((e["ts"] for e in scope if e.get("event") == "adopt" and e.get("branch") == landed.get("branch")),
                      None)
     else:
-        ready = next((e["ts"] for e in scope if e.get("event") == "done" and e.get("outcome") == "passed"
-                      and not e.get("check_only")), None)
+        ready = next((e["ts"] for e in reversed(scope) if e.get("event") == "done" and e.get("outcome") == "passed"
+                      and not e.get("check_only")), None)  # the last: rework after a failed land is the agent's
     review = next((e["ts"] for e in scope if e.get("event") == "review" and ready and e["ts"] >= ready), None)
     out.update(lead_time_h=_hours(start, landed["ts"]), wait_h=_hours(ready, landed["ts"]),
                review_wait_h=_hours(ready, review))
@@ -358,6 +358,17 @@ def stats(pkg: Package, reverted: set[str] | frozenset[str] = frozenset()) -> di
                 refusals[kind] += 1
             if outcome == "check_failed":
                 refusals["check_failed"] += 1
+        if event == "land" and passed is None and outcome in FAILURES and not e.get("collateral"):
+            # a claim branch that passed done and then failed land: that attempt failed (round 6 S2)
+            if it["passed"]:
+                it["passed"] -= 1
+                it["failed"] += 1
+                if it["first_try"] and it["passed"] == 0 and it["failed"] == 1:
+                    it["first_try"] = False
+                for kind in e.get("findings", []):
+                    refusals[kind] += 1
+                if outcome == "check_failed":
+                    refusals["check_failed"] += 1
         if event == "block":
             it["blocked"] += 1
         elif event == "review":

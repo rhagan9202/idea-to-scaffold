@@ -226,7 +226,7 @@ def test_the_brief_says_nothing_of_held_out_tests_an_item_doesnt_have(repo: Path
     code, out = run_json(capsys, "brief", "T-2.2", str(repo))
     assert code == 0 and not out["held_out"] and "Held-out" not in out["brief"], out["brief"]
     code, out = run_json(capsys, "brief", "T-2.1", str(repo))
-    assert code == 0 and out["held_out"] and "Held-out acceptance tests, kept outside the repository" in out["brief"]
+    assert code == 0 and out["held_out"] and "Held-out acceptance tests, not in your checkout" in out["brief"]
     assert "tests/acceptance" not in out["brief"]  # where they are stays unsaid
 
 

@@ -64,7 +64,7 @@ def test_a_briefed_items_held_out_tests_are_absent_from_the_agents_clone(repo: P
     stored(repo, capsys, {"T-2.1/test_store_held_out.py": STORE})
     code, out = run_json(capsys, "brief", "T-2.1", str(repo))
     assert code == 0 and out["held_out_in"] == ["store"], out
-    assert "kept outside the repository" in out["brief"] and "tests/acceptance" not in out["brief"]
+    assert "not in your checkout" in out["brief"] and "tests/acceptance" not in out["brief"]
 
     clone = tmp_path / "agent-clone"
     git(tmp_path, "clone", "-q", str(remote), str(clone))

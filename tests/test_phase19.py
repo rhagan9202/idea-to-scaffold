@@ -242,3 +242,20 @@ def test_status_fetch_brings_an_adopted_branch_up_to_date(repo: Path, remote: Pa
     assert git(repo, "rev-parse", "refs/remotes/origin/claude/store") == first
     assert run_json(capsys, "status", str(repo), "--fetch")[0] == 0
     assert git(repo, "rev-parse", "refs/remotes/origin/claude/store") == git(clone, "rev-parse", "HEAD")
+
+
+def test_flow_stats_after_a_failed_land(repo: Path, capsys):  # noqa: F811
+    """Round 6 S2: wait_h counted two days of rework after a failed land as the lead's wait, and the failed land
+    wasn't a failed attempt, so first_try stayed true."""
+    runs = locking.state_dir(repo) / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    rows = [("2026-11-01T09:00:00+00:00", "start", "claimed"), ("2026-11-01T10:00:00+00:00", "done", "passed"),
+            ("2026-11-01T11:00:00+00:00", "land", "check_failed"),
+            ("2026-11-03T10:00:00+00:00", "done", "passed"), ("2026-11-03T11:00:00+00:00", "land", "landed")]
+    (runs / "T-2.1.jsonl").write_text("".join(json.dumps({"ts": ts, "item": "T-2.1", "event": e, "outcome": o,
+                                                          "run": "r1"}) + "\n" for ts, e, o in rows))
+    code, out = run_json(capsys, "stats", str(repo))
+    item = next(i for i in out["items"] if i["id"] == "T-2.1")
+    assert code == 0 and item["wait_h"] == 1.0, item
+    assert item["first_try"] is False and item["failed"] == 1 and item["passed"] == 1, item
+    assert out["first_try_rate"] == 0.0, out
