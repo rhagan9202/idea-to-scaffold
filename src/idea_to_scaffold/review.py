@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from . import claims as cl
 from . import evidence, gate, gitx, ledger
 from .backlog import BACKLOG, find_item, load_backlog, risk_of
+from .cache import Cache
 from .contract import SCHEMA, WorkError
 from .gating import gate_target
 from .ids import ID_RE, sections, strip_links
@@ -477,31 +478,54 @@ def _tip_of(pkg: Package, inspection: gate.Inspection) -> str | None:
     return gitx.out(cl.toplevel(pkg.root), "rev-parse", "--verify", "-q", ref, check=False).strip() or None
 
 
-def claim_review(pkg: Package, claim: dict, base: str) -> dict | None:
+def claim_review(pkg: Package, claim: dict, base: str, *, base_sha: str | None = None,
+                 cache: Cache | None = None, required: bool | None = None) -> dict | None:
     """For `its status`: the review standing of a done claim's branch tip, as `its land` would judge it. None when
     nothing was recorded and the integration branch doesn't require a review. For an adopted claim each candidate
     with commits gets its own (`candidates[].review`), and the claim's is that of the first candidate its review
-    doesn't hold back, since land tries them in turn."""
+    doesn't hold back, since land tries them in turn.
+
+    The gate reads two things from a tip: the digest a review is matched by, and whether one is required. With
+    `cache` (and the base's commit) they are kept by commit ids. `required` is what the caller read from the base
+    (`needs_review`'s rule): when it is False and nothing was ever recorded for the item, there is nothing to read."""
+    if required is False and recorded(pkg, claim["id"]) is None:
+        for cand in claim.get("candidates") or []:
+            if cand.get("ahead"):
+                cand["review"] = None
+        return None
     if claim.get("candidates"):
         found = []
         for cand in claim["candidates"]:
             if cand.get("ahead"):
-                cand["review"] = _review_of(pkg, claim["id"], base, cand["ref"])
+                cand["review"] = _review_of(pkg, claim["id"], base, cand["ref"], _key(claim["id"], base_sha, cand),
+                                            cache)
                 found.append(cand["review"])
         free = [r for r in found if r is None or not (r["current"] and r["outcome"] == "changes_requested"
                                                       or r["required"] and not (r["current"] and r["passed"]))]
         return (free or found or [None])[0]
     ref = f"refs/remotes/{claim['branch']}" if claim.get("remote_only") else f"refs/heads/{claim['branch']}"
-    return _review_of(pkg, claim["id"], base, ref)
+    return _review_of(pkg, claim["id"], base, ref, _key(claim["id"], base_sha, claim), cache)
 
 
-def _review_of(pkg: Package, ident: str, base: str, ref: str) -> dict | None:
-    try:
-        inspection = gate.inspect(pkg, ident, base, head=ref)
-    except gate.GateError:
-        return None
-    state = standing(pkg, ident, inspection)
-    required = needs_review(inspection)
+def _key(ident: str, base_sha: str | None, tip: dict) -> str | None:
+    head = (tip.get("last_commit") or {}).get("sha")
+    return f"{ident} {base_sha} {head}" if base_sha and head else None
+
+
+def _review_of(pkg: Package, ident: str, base: str, ref: str, key: str | None = None,
+               cache: Cache | None = None) -> dict | None:
+    facts = cache.get(key) if cache is not None and key else None
+    if not isinstance(facts, dict):
+        try:
+            inspection = gate.inspect(pkg, ident, base, head=ref)
+        except gate.GateError:
+            return None
+        facts = {"digest": reviewed_digest(pkg, inspection), "required": needs_review(inspection)}
+        if cache is not None and key:
+            cache.put(key, facts)
+    digest, required = facts["digest"], bool(facts["required"])
+    verdict = recorded(pkg, ident, digest)
+    state = {**verdict, "current": verdict["digest"] == digest} if verdict is not None else None  # as `standing`
     if state is None and not required:
         return None
     if state is None:

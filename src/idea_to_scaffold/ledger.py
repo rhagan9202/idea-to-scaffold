@@ -121,9 +121,9 @@ def error_lines(failing: list[dict], acceptance: str | None) -> list[str]:
     return out[:KEPT_MESSAGES]
 
 
-def of(pkg: Package, item: str) -> list[dict]:
-    """One item's records, oldest first."""
-    folder = runs_dir(pkg)
+def of(pkg: Package, item: str, folder: Path | None = None) -> list[dict]:
+    """One item's records, oldest first. `folder` is `runs_dir(pkg)`, for a caller reading many items."""
+    folder = folder or runs_dir(pkg)
     path = folder / f"{item}.jsonl" if folder is not None else None
     if path is None or not path.is_file():
         return []
