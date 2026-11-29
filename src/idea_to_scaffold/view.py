@@ -94,7 +94,8 @@ def remote_of(pkg: Package) -> str | None:
 
 
 def fetch(pkg: Package, base: str | None = None) -> str | None:
-    """`--fetch`: bring the integration branch and every claim branch up to date from the remote. Returns the
+    """`--fetch`: bring the integration branch, every claim branch and every adopted candidate up to date from the
+    remote (round 6 B4: status and claims showed a vendor branch as it was when adopted). Returns the
     remote fetched from, or None if there is none."""
     remote = remote_of(pkg)
     if remote is None:
@@ -103,6 +104,12 @@ def fetch(pkg: Package, base: str | None = None) -> str | None:
         cl.fetch(pkg.root, remote, base or integration_branch(pkg))
     except cl.GitError as exc:
         raise WorkError("fetch_failed", str(exc), details={"remote": remote}) from exc
+    for claim in cl.list_claims(pkg.root):  # an adopted vendor branch is no claim branch: fetch it by its own ref
+        for cand in claim.candidates:
+            try:
+                cl.fetch_candidate(pkg.root, cand)
+            except cl.GitError:
+                pass  # a branch or pull request gone there: status shows what is left
     return remote
 
 

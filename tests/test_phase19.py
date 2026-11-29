@@ -16,6 +16,7 @@ from .test_landing import git_identity, remote, repo  # noqa: F401 - fixtures
 from .test_loop import NEEDS, finish, manifest, stored
 from .test_parallel import git, run_json, set_field
 from .test_results import BROKEN, HONEST, STORE, real  # noqa: F401
+from .test_vendor import vendor_branch
 
 
 def test_an_items_own_stored_held_out_failure_is_the_items_not_mains(repo: Path, capsys):  # noqa: F811
@@ -213,3 +214,31 @@ def test_a_lint_failure_keeps_its_errors_not_its_summary():
     assert error_lines([{"name": "lint", "passed": False, "output": out}], "tests/acceptance/") == [
         "lint: src/rota/x.py:3:1: F401 [*] `os` imported but unused",
         "lint: src/rota/y.py:9:5: E741 Ambiguous variable name: `l`"]
+
+
+def test_the_leads_gate_before_adopt_is_the_vendors_first_attempt(repo: Path, remote: Path, tmp_path: Path,  # noqa: F811
+                                                                  capsys):
+    """Round 6 B5: gate, then adopt (the README's order), and brief --retry said there was no failed attempt."""
+    git(repo, "push", "-q", "origin", "main")
+    vendor_branch(remote, tmp_path, "claude/store", {"src/streak/elsewhere.py": "x = 1\n"})  # outside its Touches
+    git(repo, "fetch", "-q", "origin")
+    code, out = run_json(capsys, "gate", "origin/claude/store", str(repo), "--id", "T-2.1")
+    assert code == 12 and out["error"]["code"] == "outside_touches", out
+    assert run_json(capsys, "adopt", "claude/store", "T-2.1", str(repo))[0] == 0
+    code, out = run_json(capsys, "brief", "--retry", "T-2.1", str(repo))
+    assert code == 0 and out["retry"]["attempt"] == 2, out
+
+
+def test_status_fetch_brings_an_adopted_branch_up_to_date(repo: Path, remote: Path, tmp_path: Path,  # noqa: F811
+                                                          capsys):
+    """Round 6 B4: status --fetch and claims --fetch kept an adopted vendor branch as it was when adopted."""
+    git(repo, "push", "-q", "origin", "main")
+    first = vendor_branch(remote, tmp_path, "claude/store", {"src/streak/store.py": "def add():\n    return 1\n"})
+    assert run_json(capsys, "adopt", "claude/store", "T-2.1", str(repo))[0] == 0
+    clone = tmp_path / "vendor-claude-store"
+    (clone / "src/streak/store.py").write_text("def add(a, b):\n    return a + b\n")
+    git(clone, "commit", "-qam", "fix")
+    git(clone, "push", "-q", "origin", "claude/store")
+    assert git(repo, "rev-parse", "refs/remotes/origin/claude/store") == first
+    assert run_json(capsys, "status", str(repo), "--fetch")[0] == 0
+    assert git(repo, "rev-parse", "refs/remotes/origin/claude/store") == git(clone, "rev-parse", "HEAD")

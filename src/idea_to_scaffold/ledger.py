@@ -172,6 +172,19 @@ def failures(pkg: Package, item: str) -> list[dict]:
     return list(seen.values())
 
 
+def carry_gate_failures(pkg: Package, item: str, entries: list[dict], tip: str, run: str) -> None:
+    """The lead's `its gate` of a vendor branch before `its adopt` claimed it is that agent's first attempt: copy
+    its failures of `tip` (gated outside any run, or in a run that is over) into the run the adoption started, so
+    `its brief --retry` has them (round 6 B5: the README's own order, gate then adopt, lost them)."""
+    since = max((n for n, e in enumerate(entries) if e.get("event") == "land" and e.get("outcome") == "landed"),
+                default=-1)
+    for e in entries[since + 1:]:
+        if e.get("event") == "gate" and e.get("head") == tip and e.get("run") != run and is_failure(e):
+            record(pkg, item, "gate", e["outcome"], **{k: v for k, v in e.items()
+                                                       if k not in ("ts", "item", "event", "outcome", "run")},
+                   run=run, carried=e.get("ts"))
+
+
 def read(pkg: Package) -> list[dict]:
     folder = runs_dir(pkg)
     if folder is None or not folder.is_dir():

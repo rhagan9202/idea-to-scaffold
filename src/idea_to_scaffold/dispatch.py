@@ -168,9 +168,12 @@ def adopt(pkg: Package, ref: str, ident: str, *, push: bool | None = None, fetch
                          "message": f"{ident}'s held-out tests are committed in {folder}, so {cand['name']}'s agent "
                                     "had them in its checkout: land still runs them, but a pass shows less. Move "
                                     f"them to the held-out store (its heldout move {ident}) before the next item"})
+    earlier = ledger.of(pkg, ident)
     run = ledger.new_run(pkg, ident) if created else ledger.run_of(pkg, ident)
     ledger.record(pkg, ident, "adopt", "claimed" if created else "candidate_added", branch=cand["name"],
                   agent=cand["agent"], pr=cand.get("pr"), run=run, touches=len(item.touches) or None)
+    if run:
+        ledger.carry_gate_failures(pkg, ident, earlier, cand["tip"], run)
     claim_dict = {**claim.to_dict(), "candidates": candidates}
     return {
         "schema": SCHEMA, "ok": True, "id": ident, "title": item.title, "claim": claim_dict, "created": created,
