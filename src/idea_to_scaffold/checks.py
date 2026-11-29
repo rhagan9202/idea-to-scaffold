@@ -159,8 +159,11 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
     folder = report = None
     command = check.command
     if black_box is not None:
-        where = shlex.quote(black_box.as_posix())
-        command = command.replace(BLACK_BOX_TOKEN, where) if BLACK_BOX_TOKEN in command else f"{command} {where}"
+        where = shlex.quote(black_box.as_posix())  # for PYTEST_ADDOPTS, which pytest splits as a POSIX shell would
+        # the command runs in cmd.exe on Windows, where single quotes are part of the argument (a temp folder such
+        # as C:/Users/RUNNER~1/... gets them from shlex)
+        arg = subprocess.list2cmdline([black_box.as_posix()]) if os.name == "nt" else where
+        command = command.replace(BLACK_BOX_TOKEN, arg) if BLACK_BOX_TOKEN in command else f"{command} {arg}"
         env["ITS_TREE"] = str(cwd)
         source = cwd / "src"
         env["PYTHONPATH"] = os.pathsep.join(p for p in (str(source if source.is_dir() else cwd),

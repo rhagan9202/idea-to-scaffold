@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 import idea_to_scaffold
 from idea_to_scaffold import claims as cl
@@ -365,8 +366,9 @@ def manifest(repo: Path, **gate: str) -> None:  # noqa: F811
 def stored(repo: Path, capsys, files: dict[str, str], *flags: str) -> dict:  # noqa: F811
     """The lead writes held-out tests on disk and stores them: one `its heldout add` per item. Sets the acceptance
     command first, if main has none that runs them."""
-    if ACCEPTANCE not in (repo / "docs/planning/package.yaml").read_text() and "{held_out}" not in (
-            repo / "docs/planning/package.yaml").read_text():
+    command = (yaml.safe_load((repo / "docs/planning/package.yaml").read_text()).get("commands") or {}).get(
+        "acceptance") or ""
+    if command != ACCEPTANCE and "{held_out}" not in command:  # parsed: on Windows the file has `\\` for `\`
         manifest(repo)
     for rel, body in files.items():
         path = repo / "tests/acceptance" / rel

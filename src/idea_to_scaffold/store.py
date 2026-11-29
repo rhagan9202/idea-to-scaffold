@@ -81,7 +81,7 @@ def _exclude(pkg: Package, patterns: list[str]) -> list[str]:
     if added:
         target.parent.mkdir(parents=True, exist_ok=True)
         text = "\n".join([*lines, "# its heldout: held-out tests kept in refs/its/held-out", *added]) + "\n"
-        target.write_text(text, encoding="utf-8")
+        target.write_text(text, encoding="utf-8", newline="\n")
     return added
 
 
