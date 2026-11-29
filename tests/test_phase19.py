@@ -76,9 +76,14 @@ def test_a_check_that_rewrites_the_tree_is_refused_and_the_tree_put_back(real: P
     code, out = run_json(capsys, "land", "--dir", str(repo))
     assert code == 7 and out["landed"] == [], out
     skip = out["skipped"][0]
-    assert skip["reason"] == "test_changes", skip
-    assert [f["kind"] for f in skip["findings"]] == ["tree_changed_by_check"], skip
-    assert skip["findings"][0]["files"] == [STORE], skip
+    if hasattr(os, "geteuid") and os.geteuid() == 0:  # root writes past the scratch tree's read-only code
+        assert skip["reason"] == "test_changes", skip
+        assert [f["kind"] for f in skip["findings"]] == ["tree_changed_by_check"], skip
+        assert skip["findings"][0]["files"] == [STORE], skip
+    else:  # the write fails at once (phase 20), so Verify fails rather than passing on a rewritten store
+        assert skip["reason"] == "check_failed", skip
+        verify = next(c for c in skip["checks"] if c["name"] == "verify")
+        assert not verify["passed"] and "PermissionError" in verify["output"], verify
     assert "NotImplementedError" in (repo / STORE).read_text()  # main is untouched: nothing landed
 
 

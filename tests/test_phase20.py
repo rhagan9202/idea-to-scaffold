@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -415,9 +416,9 @@ def test_land_runs_oracle_held_out_tests(real: Path, repo: Path, capsys):  # noq
     manifest(repo, acceptance=f"{quote(sys.executable)} -m pytest -q -p no:cacheprovider {{held_out}}",
              acceptance_run="oracle")
     path = repo / "docs/planning/package.yaml"
-    path.write_text(path.read_text().replace("commands:\n", "commands:\n  entry: "
-                                             + json.dumps(f"{quote(sys.executable)} src/streak/__main__.py")
-                                             + "\n", 1))
+    entry = "  entry: " + json.dumps(f"{quote(sys.executable)} src/streak/__main__.py") + "\n"
+    text = re.sub(r"(?m)^  entry: .*\n", "", path.read_text())  # the scaffold's (uv run python -m streak)
+    path.write_text(text.replace("commands:\n", "commands:\n" + entry, 1))
     git(repo, "commit", "-qam", "entry")
     stored(repo, capsys, {"T-2.1/test_store_oracle.py": ORACLE_TEST})
     git(real, "merge", "-q", "--no-edit", "main")
