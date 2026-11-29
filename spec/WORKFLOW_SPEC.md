@@ -790,6 +790,30 @@ or Codex in each; it never launches an agent itself.
     settings (`-c`, `--confcutdir`, no plugin autoload, no cache), with
     `ITS_TREE` naming the tree and the tree's `src` on `PYTHONPATH`. Failures
     are reported by their names in the folder, as an in-tree run's are.
+  - **Oracle runs** (phase 20). Black-box held-out tests still import the
+    branch's code, so code in it runs inside the test process, where it can
+    rewrite results or write the report itself (round 6's F1 to F6). With
+    `gate.acceptance_run: oracle` they don't: they are copied to a folder
+    outside the tree as for black-box, and run there (the folder is the
+    working directory, and nothing of the tree is on `PYTHONPATH` or
+    `NODE_PATH`), with `ITS_TREE` naming the tree and `ITS_ENTRY` set to
+    `commands.entry`, the command that runs the program. `its` writes two
+    helpers into the folder, `its_oracle.py` (`run(*args)`, `observe(*args)`
+    for JSON output) and `its-oracle.mjs` (`run(args)`, `observe(args)`),
+    which run the entry in the tree in a process of their own, without the
+    runner's variables (`PYTEST_*`, `ITS_*`, `NODE_OPTIONS`), so the
+    program's code never runs in the test process and never learns where its
+    report goes. What the check started and left running is killed when it
+    ends. A test that needs the code importable fails there, which is the
+    point. `its scaffold` writes oracle for the python and node stacks, with
+    `commands.acceptance` run outside the project's environment (`uv run
+    --no-project --with pytest pytest -q {held_out}`; `node --test
+    "{held_out}/**/*.test.js"`) and `commands.entry` (`uv run python -m
+    <package>`, with a `__main__.py` in the skeleton; `node .`). Projects
+    scaffolded before keep their `acceptance_run`. What it doesn't stop: a
+    program that reads the runner's command line from `/proc` and finds the
+    report, or that escapes its process group; the sandboxed runner is the
+    answer to those.
   - **Where checks run** (phase 20, `judge.py`). `its land`, `its gate` and
     `its done --clean` build the tree to check in a throwaway worktree, and
     set the held-out tests up there; the checks then run in a copy of it (a

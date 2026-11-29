@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from .backlog import BacklogError, load_backlog
 from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
 from .linker import link_package
 from .package import GENERATED_MARKER, Package, parse_front_matter, templates_dir
-from .stacks import node_test_files, stack_name
+from .stacks import node_test_files, oracle_commands, stack_name
 from .validate import Report, validate
 
 SCAFFOLD_WARN = {"dependency_added": "enforce it once the lockfile is committed, or the first setup trips it"}
@@ -39,6 +40,34 @@ def gate_block(pkg: Package) -> str:
         "  # (never refuse) the ones the item's Verify doesn't catch. off turns it off; mutation_timeout caps it.\n"
         "  mutation: warn\n  mutation_timeout: 120\n"
     )
+
+
+ORACLE_BLOCK = (
+    "  # The held-out tests run as an oracle: from a folder outside the tree, in an environment of their own, driving\n"
+    "  # the program through commands.entry (its_oracle.run) and never importing its code, so nothing in a branch\n"
+    "  # runs inside the test process to rewrite their results. in-tree or black-box import the code instead.\n"
+    "  acceptance_run: oracle\n"
+)
+
+
+def _oracle_commands(text: str, oracle: dict[str, str]) -> str:
+    """package.yaml's commands for the oracle: `acceptance` set to the oracle's when it is unset or the stack's own,
+    and `entry` added when it isn't there."""
+    head, sep, rest = text.partition("\ncommands:\n")
+    if not sep:
+        return text
+    body, end, tail = rest.partition("\n\n")
+    lines = body.split("\n")
+    command = oracle["acceptance"]
+    quoted = f"'{command}'" if '"' in command else f'"{command}"'
+    for i, line in enumerate(lines):
+        if re.match(r"^  acceptance:\s*", line) and ("{held_out}" not in line):
+            lines[i] = f"  acceptance: {quoted}   # the held-out tests, as an oracle (gate.acceptance_run)"
+    if not any(re.match(r"^  acceptance:", ln) for ln in lines):
+        lines.append(f"  acceptance: {quoted}   # the held-out tests, as an oracle (gate.acceptance_run)")
+    if not any(re.match(r"^  entry:", ln) for ln in lines):
+        lines.append(f'  entry: "{oracle["entry"]}"   # runs the program: the oracle\'s held-out tests drive it')
+    return head + sep + "\n".join(lines) + end + tail
 
 
 ITS_REPO = "https://github.com/rhagan9202/idea-to-scaffold"  # where scaffolded CI installs `its` from
@@ -381,6 +410,10 @@ def scaffold(
                                    "enforce")
         manifest = root / "docs/planning/package.yaml"
         text = manifest.read_text(encoding="utf-8")
+        oracle = oracle_commands(pkg.get("stack.language"), pkg.slug.replace("-", "_"))
+        if oracle:
+            text = _oracle_commands(text, oracle)
+            block += ORACLE_BLOCK
         manifest.write_text(text + ("" if text.endswith("\n") else "\n") + block, encoding="utf-8",
                             newline="\n")
     if pkg.playbooks_dir.is_dir():

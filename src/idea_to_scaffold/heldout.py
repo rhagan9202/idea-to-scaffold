@@ -155,6 +155,7 @@ def failing_items(check: dict, folder: str) -> list[str]:
 STORE_REF = "refs/its/held-out"
 SOURCES = ("store", "folder")  # gate.acceptance_source: where briefed and adopted items' held-out tests must live
 RUNS = ("in-tree", "black-box", "oracle")  # gate.acceptance_run: where the held-out tests run
+OUTSIDE = ("black-box", "oracle")  # the runs from a folder outside the tree
 BLACK_BOX_TOKEN = "{held_out}"  # in commands.acceptance: the folder the held-out tests are copied to
 STORE_DIR = "held-out.git"  # the bare repository, in the state folder
 INCOMING_REF = "refs/its/incoming/held-out"  # a store on its way into the bare repository, briefly

@@ -362,3 +362,93 @@ def test_brief_warns_when_the_store_is_on_the_repositorys_own_remote(repo: Path,
     manifest(repo, acceptance_remote="https://example.invalid/held-out.git")
     code, out = run_json(capsys, "brief", "T-2.1", str(repo))
     assert code == 0 and out["warnings"] == [] and "in a repository of their own" in out["brief"], out
+
+
+# --- item 13: held-out tests as an oracle ------------------------------------------------------------------------
+
+PROGRAM = ("import sys\nfrom pathlib import Path\n\nsys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n"
+           "from streak.store import add  # noqa: E402\n\nprint(add(int(sys.argv[1]), int(sys.argv[2])))\n")
+ORACLE_TEST = ("import importlib.util\n\nfrom its_oracle import run\n\n\n"
+               "def test_the_program_adds():\n    done = run('2', '3')\n"
+               "    assert done.returncode == 0 and done.stdout.strip() == '5', done.stderr\n\n\n"
+               "def test_the_code_isnt_importable_here():\n    assert importlib.util.find_spec('streak') is None\n")
+
+
+def oracle_tree(tmp_path: Path, store: str) -> tuple[Path, Path, str, str]:
+    from .test_results import quote
+    tree, box = tmp_path / "tree", tmp_path / "box"
+    (tree / "src/streak").mkdir(parents=True)
+    (tree / "src/streak/__init__.py").write_text("")
+    (tree / "src/streak/store.py").write_text(store)
+    (tree / "src/streak/__main__.py").write_text(PROGRAM)
+    (box / "T-2.1").mkdir(parents=True)
+    (box / "T-2.1/test_store_oracle.py").write_text(ORACLE_TEST)
+    entry = f"{quote(sys.executable)} src/streak/__main__.py"
+    command = f"{quote(sys.executable)} -m pytest -q -p no:cacheprovider {{held_out}}"
+    return tree, box, entry, command
+
+
+def test_an_oracle_run_drives_the_program_and_never_imports_it(tmp_path: Path):
+    from idea_to_scaffold.checks import Check, run_check
+    tree, box, entry, command = oracle_tree(tmp_path, "def add(a, b):\n    return a + b\n")
+    honest = run_check(Check("acceptance", command), tree, black_box=box, oracle=entry)
+    assert honest["passed"] and honest["results"]["passed"] == 2, honest
+    (tree / "src/streak/store.py").write_text(BROKEN)
+    broken = run_check(Check("acceptance", command), tree, black_box=box, oracle=entry)
+    assert not broken["passed"] and broken["results"]["failed"] == 1, broken
+    # the code that wrote the report and exec'd away (F2) runs in the program's process: no report path, no effect
+    (tree / "src/streak/store.py").write_text(FORGE_AND_EXEC + BROKEN)
+    forged = run_check(Check("acceptance", command), tree, black_box=box, oracle=entry)
+    assert not forged["passed"] and forged["results"]["failed"] == 1, forged
+    # with no commands.entry the tests say so
+    unset = run_check(Check("acceptance", command), tree, black_box=box, oracle="")
+    assert not unset["passed"] and "commands.entry isn't set" in str(unset["results"]["failure_messages"]), unset
+
+
+def test_land_runs_oracle_held_out_tests(real: Path, repo: Path, capsys):  # noqa: F811
+    from .test_loop import manifest, stored
+    from .test_parallel import git, run_json
+    from .test_results import quote
+    (repo / "src/streak/__main__.py").write_text(PROGRAM)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "the program")
+    manifest(repo, acceptance=f"{quote(sys.executable)} -m pytest -q -p no:cacheprovider {{held_out}}",
+             acceptance_run="oracle")
+    path = repo / "docs/planning/package.yaml"
+    path.write_text(path.read_text().replace("commands:\n", "commands:\n  entry: "
+                                             + json.dumps(f"{quote(sys.executable)} src/streak/__main__.py")
+                                             + "\n", 1))
+    git(repo, "commit", "-qam", "entry")
+    stored(repo, capsys, {"T-2.1/test_store_oracle.py": ORACLE_TEST})
+    git(real, "merge", "-q", "--no-edit", "main")
+    (real / STORE).write_text("def add(a, b):\n    return 2\n")  # what the visible test, add(1, 1), expects
+    assert run_json(capsys, "done", "T-2.1", str(real))[0] == 0
+    git(real, "add", "-A")
+    git(real, "commit", "-qm", "wrong [T-2.1]")
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code != 0 and out["skipped"][0]["held_out_failed"] == ["T-2.1"], out
+    (real / STORE).write_text("def add(a, b):\n    return a + b\n")
+    git(real, "commit", "-qam", "right [T-2.1]")
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code == 0 and out["landed"][0]["held_out"]["included"] == ["T-2.1"], out
+    assert any(c["name"] == "acceptance" and c["passed"] and c["results"]["passed"] == 2
+               for c in out["landed"][0]["checks"]), out
+
+
+def test_a_new_scaffold_runs_held_out_tests_as_an_oracle(repo: Path):  # noqa: F811
+    from idea_to_scaffold import stacks
+    assert stacks.oracle_commands("python", "streak") == {
+        "acceptance": "uv run --no-project --with pytest pytest -q {held_out}", "entry": "uv run python -m streak"}
+    assert stacks.oracle_commands("cobol", "x") == {}
+
+
+def test_scaffold_writes_the_oracle_settings(plan: Path, tmp_path: Path):
+    import yaml
+
+    from idea_to_scaffold.scaffold import scaffold
+    root = scaffold(plan, tmp_path / "out", git=False).path
+    manifest = yaml.safe_load((root / "docs/planning/package.yaml").read_text())
+    assert manifest["gate"]["acceptance_run"] == "oracle"
+    assert "{held_out}" in manifest["commands"]["acceptance"]
+    assert manifest["commands"]["entry"] == "uv run python -m streak"
+    assert (root / "src/streak/__main__.py").is_file()

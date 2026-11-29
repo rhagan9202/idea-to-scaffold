@@ -49,8 +49,8 @@ class CheckRunner:
         self.here = here
 
     def run(self, check: Check, settings: Settings | None = None, *, ignore: list[str] = (),
-            black_box: Path | None = None) -> dict:
-        return run_check(check, self.here, settings, ignore=list(ignore), black_box=black_box)
+            black_box: Path | None = None, oracle: str | None = None) -> dict:
+        return run_check(check, self.here, settings, ignore=list(ignore), black_box=black_box, oracle=oracle)
 
     def setup(self, command: str, settings: Settings | None = None) -> dict:
         return run_check(Check("setup", command), self.here, settings)

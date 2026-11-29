@@ -485,7 +485,7 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
     if _git(tree, "checkout", "--detach", "--quiet", "--force", before).returncode != 0:
         return None
     box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
-        check.name == "acceptance" and policy.acceptance_run == "black-box") else None
+        check.name == "acceptance" and policy.acceptance_run in heldout.OUTSIDE) else None
     try:
         try:
             view = heldout.view(tree, folder, heldout.done_ids(load_backlog(Package.load(here))), black_box=box)
@@ -499,7 +499,8 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
                 setup = runner.setup(policy.commands["setup"], policy.run)
                 if not setup["passed"]:
                     return setup
-            return runner.run(check, policy.run, black_box=box)
+            return runner.run(check, policy.run, black_box=box,
+                              oracle=pipeline.oracle_entry(policy) if box is not None else None)
     except gitx.GitError:
         return None
     finally:

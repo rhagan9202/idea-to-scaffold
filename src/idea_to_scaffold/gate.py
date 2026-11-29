@@ -139,7 +139,8 @@ class Policy:
     max_attempts: int = 2  # gate.max_attempts: how many tries an item gets before its brief --retry stops
     stale_days: int = 3  # gate.stale_days: a claim with no commit for this long shows as stale in its status
     acceptance_source: str = "store"  # gate.acceptance_source: where a briefed item's held-out tests must be
-    acceptance_run: str = "in-tree"  # gate.acceptance_run: black-box runs them outside the tree
+    acceptance_run: str = "in-tree"  # gate.acceptance_run: black-box runs them outside the tree, oracle there too
+    # and without importing the code (checks.run_check)
     acceptance_remote: str | None = None  # gate.acceptance_remote: the remote or URL the held-out store is on
     mutation: str = "off"  # gate.mutation: warn runs the test-strength check (mutation.py) in land and gate
     mutation_timeout: float = 120.0  # gate.mutation_timeout: seconds the test-strength check may take in all

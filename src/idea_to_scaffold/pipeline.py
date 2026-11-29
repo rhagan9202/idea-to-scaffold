@@ -83,7 +83,7 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
     of its own (`gate.check_tree: worktree` runs them in `tree` itself), else in place. `then`, when the checks pass,
     runs in the same tree (land checks again there the done items the merge touched) and its result is `then`."""
     box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
-        acceptance and tree is not None and inspection.policy.acceptance_run == "black-box") else None
+        acceptance and tree is not None and inspection.policy.acceptance_run in heldout.OUTSIDE) else None
     try:
         return _run_checks(pkg, ident, inspection, item, here, tree=tree, acceptance=acceptance, done=done,
                            ignore=ignore, keep_going=keep_going, red=red, strength=strength, on_check=on_check,
@@ -152,7 +152,8 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
                 return verdict("git_error", str(exc), checks=checks, held_out=held)
         runner.lock()
         try:
-            checks.append(runner.run(check, policy.run, ignore=list(ignore), black_box=black_box))
+            checks.append(runner.run(check, policy.run, ignore=list(ignore), black_box=black_box,
+                                     oracle=oracle_entry(policy) if black_box is not None else None))
         finally:
             runner.unlock()
         if black_box is not None:
@@ -196,6 +197,11 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
                 inspection.add(weak)
     return verdict(None, f"{ident} passes the done gate", checks=checks, held_out=held, red_on_parent=parent,
                    strength=tested)
+
+
+def oracle_entry(policy: gate.Policy) -> str | None:
+    """`commands.entry` when the held-out tests run as an oracle ("" when it isn't set), else None."""
+    return policy.commands.get("entry", "").strip() if policy.acceptance_run == "oracle" else None
 
 
 def tree_state(tree: Path) -> dict[str, str]:
