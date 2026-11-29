@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from .test_landing import git_identity, remote, repo  # noqa: F401 - fixtures
-from .test_loop import held_out
+from .test_loop import stored
 from .test_parallel import git, run_json
 from .test_vendor import STORE, vendor_branch
 
@@ -50,13 +50,17 @@ def calls(log: Path) -> list[dict]:
 
 
 def test_a_brief_carries_the_item_the_requirements_and_the_rules(repo: Path, capsys):  # noqa: F811
-    held_out(repo, {"T-2.1/test_store_held_out.py": STORE})
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": STORE})
     code, out = run_json(capsys, "brief", "T-2.1", str(repo))
     text = out["brief"]
     assert code == 0 and text.startswith("# T-2.1: "), text
     assert "`src/streak/store.py`" in text and "### FR-001" in text  # the requirement's own text, not just its ID
-    assert "[T-2.1]" in text and text.rstrip().splitlines()[-2].startswith("- If its is installed, end with `its done T-2.1 --check`")
-    assert "Held-out acceptance tests check this item's requirements" in text and out["held_out"]
+    assert "[T-2.1]" in text and text.rstrip().splitlines()[-1].startswith("- If its is installed, end with `its done T-2.1 --check`")
+    assert "## If something is wrong with the item" in text and "That is a good outcome, not a failure" in text
+    assert "the code wins" in text and "They are evidence that the requirements are met, not the goal" in text
+    assert "must pass" not in text
+    assert "Held-out acceptance tests, kept outside the repository, check this item's requirements" in text
+    assert out["held_out"] and out["held_out_in"] == ["store"]
     assert [c["name"] for c in out["checks"]] == ["test", "lint"] and all(c["command"] in text for c in out["checks"])
     assert "tests/acceptance" not in text  # where the held-out tests live isn't said
     assert run_json(capsys, "brief", "T-1.1", str(repo))[1]["error"]["code"] == "bad_status"  # done already
@@ -65,7 +69,7 @@ def test_a_brief_carries_the_item_the_requirements_and_the_rules(repo: Path, cap
 
 def test_retry_carries_only_what_failed_and_stops_after_max_attempts(repo: Path, remote: Path,  # noqa: F811
                                                                      tmp_path: Path, capsys):
-    held_out(repo, {"T-2.1/test_store_held_out.py": STORE})
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": STORE})
     git(repo, "push", "-q", "origin", "main")
     vendor_branch(remote, tmp_path, "claude/store", {"src/streak/store.py": "def remove():\n    return 0\n"})
     assert run_json(capsys, "adopt", "claude/store", "T-2.1", str(repo))[0] == 0
@@ -107,7 +111,7 @@ def test_done_says_which_attempt_failed(repo: Path, capsys):  # noqa: F811
 
 def test_github_creates_the_issue_then_updates_it_and_comments_a_retry(repo: Path, remote: Path,  # noqa: F811
                                                                        tmp_path: Path, gh: Path, capsys):
-    held_out(repo, {"T-2.1/test_store_held_out.py": STORE})
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": STORE})
     git(repo, "push", "-q", "origin", "main")
     code, out = run_json(capsys, "brief", "T-2.1", str(repo), "--github")
     assert code == 0 and out["issue"] == {"number": 7, "url": "https://github.com/acme/streak/issues/7",

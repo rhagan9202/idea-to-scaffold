@@ -22,7 +22,9 @@ commit that is neither pushed nor made by `its`, land refuses (`base_untrusted`)
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -153,7 +155,11 @@ def land(
 
     landed: list[dict] = []
     skipped: list[dict] = []
-    held_out = gate.Policy.of(gate.manifest_at(pkg, "HEAD") or {}, "HEAD").acceptance  # kept out of the ledger
+    policy = gate.Policy.of(gate.manifest_at(pkg, "HEAD") or {}, "HEAD")
+    held_out = policy.acceptance  # kept out of the ledger
+    store_remote = policy.acceptance_remote or remote
+    if fetch and store_remote:  # the held-out store, which a clone doesn't have (heldout.py)
+        heldout.fetch_store(root, store_remote)
     ready, early = _candidates(pkg, "HEAD", ids, fetch=fetch)
     skipped += early
     pending = list(ready)
@@ -180,7 +186,8 @@ def land(
                                   "message": f"{claim.id} landed from {chosen['branch']}, which was tried first"})
                     continue
                 outcome = _land_one(pkg, claim, ref, verify=verify, dry_run=dry_run, on_check=on_check,
-                                    remote=remote, require_review=require_review, candidate=cand)
+                                    remote=remote, require_review=require_review, candidate=cand,
+                                    strength=len(options) > 1)
                 if not dry_run:
                     _record(pkg, claim, ref, cand, outcome, held_out)
                 if outcome["landed"]:
@@ -295,7 +302,7 @@ def check_base(pkg: Package, base: str, remote: str | None, *, accept: bool = Fa
 
 def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run: bool,
               on_check: Callable[[str, Check], None] | None, remote: str | None = None,
-              require_review: bool = False, candidate: dict | None = None) -> dict:
+              require_review: bool = False, candidate: dict | None = None, strength: bool = False) -> dict:
     """Merge one claim in a throwaway worktree, check the merged result there, and only then fast-forward the
     integration branch to it. The user's checkout is never merged into, reset or cleaned, so nothing in it (untracked
     notes included) can be lost, and a status written there while the checks run survives.
@@ -303,7 +310,8 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     Red on parent runs for every branch: a claim branch's `Status: done` says `its done` ran, but the branch's
     own commits wrote it, so it vouches for nothing. `candidate` is an adopted claim's vendor branch (`ref`): nobody
     ran `its done` on it at all, so land also counts the item's own held-out tests in and sets the item done in the
-    merge commit."""
+    merge commit. `strength` runs the test-strength check on it whatever `gate.mutation` says: the item has several
+    candidates, and the first to pass is chosen by its test results (mutation.py)."""
     root = pkg.root
     result = {"id": claim.id, "branch": candidate["name"] if candidate else claim.branch, "landed": False}
     if candidate:
@@ -345,7 +353,7 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     try:
         with pipeline.scratch(root, before, "land") as (tree, here):
             checked = _check_merge(pkg, claim, ref, inspection, tree, here, before, message, generated, verify=verify,
-                                   candidate=candidate, on_check=on_check)
+                                   candidate=candidate, on_check=on_check, strength=strength)
     except gitx.GitError as exc:
         return {**result, "reason": "git_error", "message": f"couldn't check the merge in a worktree: {exc}"}
     if "reason" in checked:
@@ -364,14 +372,14 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     refresh_mirror(pkg)
     return {**result, "landed": True, "commit": commit, "checks": checks, "warnings": inspection.warnings,
             "held_out": checked["held_out"], "reverified": checked["reverified"], "review": approved,
-            "red_on_parent": checked["red_on_parent"],
+            "red_on_parent": checked["red_on_parent"], "strength": checked.get("strength"),
             "checks_skipped": None if (verify and pkg.repo_layout) else
             ("--no-verify" if not verify else "this is a planning package, not a scaffolded repo")}
 
 
 def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspection, tree: Path, here: Path,
                  before: str, message: str, generated: set[str], *, verify: bool, candidate: dict | None,
-                 on_check: Callable[[str, Check], None] | None) -> dict:
+                 on_check: Callable[[str, Check], None] | None, strength: bool = False) -> dict:
     """In the throwaway worktree `tree` at `before`: merge `ref`, run the done gate's checks on the merged result
     (the shared pipeline, as `its gate` runs them), check again the done items the merge touched, and write the
     Verified marks into the merge commit. Returns why not (`reason`), or the commit to fast-forward to."""
@@ -390,9 +398,11 @@ def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspe
         if candidate:  # landing sets the item done, so its own held-out tests count
             done_there = set(done_there) | {claim.id}
         outcome = pipeline.run_checks(pkg, claim.id, inspection, item, here, tree=tree, acceptance=True,
-                                      done=done_there, on_check=(lambda c: on_check(claim.id, c)) if on_check else None)
+                                      done=done_there, strength=strength,
+                                      on_check=(lambda c: on_check(claim.id, c)) if on_check else None)
         checks = outcome["checks"]
-        out.update(held_out=outcome.get("held_out"), red_on_parent=outcome.get("red_on_parent"))
+        out.update(held_out=outcome.get("held_out"), red_on_parent=outcome.get("red_on_parent"),
+                   strength=outcome.get("strength"))
         if outcome["reason"] == "git_error":
             return {"reason": "git_error", "message": outcome["message"]}
         if outcome["reason"] == "check_failed" and checks and checks[-1]["name"] == "setup":
@@ -401,7 +411,7 @@ def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspe
         if outcome["reason"] == "check_failed":
             failed = checks[-1]
             return _failed(pkg, claim, {}, checks, Check(failed["name"], failed["command"]), tree, here, before,
-                           folder, policy.commands, policy.run, out["held_out"])
+                           folder, policy, out["held_out"])
         if outcome["reason"] is not None:
             return {"reason": outcome["reason"], "findings": outcome["findings"], "checks": checks,
                     "red_on_parent": out["red_on_parent"], "message": f"{outcome['message']}; {claim.id} was not landed"}
@@ -420,14 +430,14 @@ BASE_CHECKED = ("test", "lint", "acceptance")  # Verify is the item's own: it is
 
 
 def _failed(pkg: Package, claim: cl.Claim, result: dict, checks: list[dict], check: Check, tree: Path, here: Path,
-            before: str, folder: str, commands: dict, settings, held: dict | None) -> dict:
+            before: str, folder: str, policy: gate.Policy, held: dict | None) -> dict:
     """Why a check failed on the merged result, and whose fault it is. A test, lint or held-out check that fails on
     the integration branch too, before the item is merged, is the integration branch's (`base_failing`), not the
     item's (B14). A held-out failure is named by the item whose held-out tests failed."""
     failed = checks[-1]
     name = check.name
     if name in BASE_CHECKED:
-        on_base = _on_base(tree, here, before, check, folder, commands, settings)
+        on_base = _on_base(tree, here, before, check, folder, policy)
         if on_base is not None and not on_base["passed"]:
             base = integration_branch(pkg)
             return {**result, "reason": "base_failing", "checks": checks, "base_check": on_base,
@@ -443,23 +453,29 @@ def _failed(pkg: Package, claim: cl.Claim, result: dict, checks: list[dict], che
             "message": message}
 
 
-def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, commands: dict, settings) -> dict | None:
+def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, policy: gate.Policy) -> dict | None:
     """Run `check` on the integration branch as it was before the merge, in the same worktree: held-out tests of
-    the items done there, after setup. None if the worktree can't be moved there."""
+    the items done there (the folder's and the store's), after setup. None if the worktree can't be moved there."""
     if _git(tree, "checkout", "--detach", "--quiet", "--force", before).returncode != 0:
         return None
+    box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
+        check.name == "acceptance" and policy.acceptance_run == "black-box") else None
     try:
-        view = heldout.show_for(tree, folder, heldout.done_ids(load_backlog(Package.load(here))))
-    except (gitx.GitError, OSError):
-        return None
-    if check.name == "acceptance" and (view is None or not view["runs"]):
-        return {"name": check.name, "command": check.command, "passed": True, "exit_code": 0, "output": "",
-                "skipped": "no held-out test of an item done there"}
-    if commands.get("setup"):
-        setup = run_check(Check("setup", commands["setup"]), here, settings)
-        if not setup["passed"]:
-            return setup
-    return run_check(check, here, settings)
+        try:
+            view = heldout.view(tree, folder, heldout.done_ids(load_backlog(Package.load(here))), black_box=box)
+        except (gitx.GitError, OSError):
+            return None
+        if check.name == "acceptance" and (view is None or not view["runs"]):
+            return {"name": check.name, "command": check.command, "passed": True, "exit_code": 0, "output": "",
+                    "skipped": "no held-out test of an item done there"}
+        if policy.commands.get("setup"):
+            setup = run_check(Check("setup", policy.commands["setup"]), here, policy.run)
+            if not setup["passed"]:
+                return setup
+        return run_check(check, here, policy.run, black_box=box)
+    finally:
+        if box is not None:
+            shutil.rmtree(box, ignore_errors=True)
 
 
 def _reverify(pkg: Package, ident: str, tree: Path, here: Path, before: str, settings,

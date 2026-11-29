@@ -20,6 +20,9 @@ GATE_BLOCK = (
     "# projects. Set one to warn (reported, never refusing) if it misfires on honest work here.\n"
     "gate:\n  checks:\n" + "".join(f"    {kind}: warn  # {SCAFFOLD_WARN[kind]}\n" if kind in SCAFFOLD_WARN
                                    else f"    {kind}: enforce\n" for kind in sorted(DEFAULT_MODES))
+    + "  # The test-strength check: land and gate try small wrong versions of the lines a branch changed, and note\n"
+    "  # (never refuse) the ones the item's Verify doesn't catch. off turns it off; mutation_timeout caps it.\n"
+    "  mutation: warn\n  mutation_timeout: 120\n"
 )
 
 ITS_REPO = "https://github.com/rhagan9202/idea-to-scaffold"  # where scaffolded CI installs `its` from
@@ -110,6 +113,7 @@ def _variables(pkg: Package, warnings: list[str] | None = None) -> dict[str, str
         "cmd_run": cmds.get("run", ""),
         "its_source": its_source(pkg, warnings),
         "node_tests": node_test_files(pkg.get("gate.acceptance_path") or DEFAULT_ACCEPTANCE),
+        "acceptance": str(pkg.get("gate.acceptance_path") or DEFAULT_ACCEPTANCE).strip().strip("/"),
     }
 
 
@@ -267,6 +271,19 @@ agent needs is in the repo; there is no other context.
 - `its start <ID>` marks it `in-progress`; `its done <ID>` runs its checks and marks it `done`.
 - Without `its`, read `docs/planning/07-backlog.md` and apply the same rule by hand.
 
+## Running several agents (the lead)
+AGENTS.md has what an agent needs to work one item. Running the work is the lead's, from `main` in the main checkout:
+
+- `its start <ID> --worktree` gives an item its own branch and worktree, and the branch is the claim. Items run side
+  by side only when their **Touches** say they change different files; `its next --parallel` lists the ones that
+  can start now.
+- `its status` shows every claim's state, and `its claims` which claim branches would conflict before anyone merges.
+- `its brief <ID>` writes the task for a vendor's agent (`--github` puts it on an issue), and `its adopt <branch> <ID>`
+  takes its branch in. Keep held-out tests in the store (`its heldout add <ID>`), which a clone doesn't fetch.
+- `its land` merges finished branches one at a time, runs the checks and the held-out tests on each merged result,
+  and undoes a merge that fails (`--push --release` also pushes `main` and removes the landed claims).
+- `its promote <ID>` (or `its renumber`) gives proposed `T-new-...` items their permanent IDs.
+
 ## Kick-off prompt
 Use the same prompt with any agent:
 
@@ -290,6 +307,7 @@ def _readme(pkg: Package) -> str:
 - Plan and requirements: [`docs/planning/`](docs/planning/)
 - Agent instructions: [`AGENTS.md`](AGENTS.md)
 - Getting started for agents: [`HANDOFF.md`](HANDOFF.md)
+- Running several agents, briefing vendors' agents and landing their work: [`HANDOFF.md`](HANDOFF.md#running-several-agents-the-lead)
 """
 
 

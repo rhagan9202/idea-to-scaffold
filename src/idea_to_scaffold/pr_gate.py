@@ -138,7 +138,7 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
                                                                 pr_title() if ref == "HEAD" else None)
     out = {"schema": SCHEMA, "ok": True, "ref": ref, "head": head, "base": base_ref, "branch": branch,
            "id": None, "found_by": found_by, "passed": True, "reason": None, "findings": [], "warnings": [],
-           "checks": [], "held_out": None, "red_on_parent": None}
+           "checks": [], "held_out": None, "red_on_parent": None, "strength": None}
     if not ids:
         out.update(passed=not require_item, reason="no_item",
                    message=f"{branch or ref} names no backlog item, so " + (
@@ -241,7 +241,8 @@ def _run(pkg: Package, ident: str, inspection: gate.Inspection, base: str, head:
     if outcome["reason"] == "check_failed" and outcome.get("held_out_failed"):
         message += f": the held-out tests of {', '.join(outcome['held_out_failed'])}"
     out = {**_verdict(inspection, outcome["reason"], message, outcome["findings"]), "checks": outcome["checks"],
-           "held_out": outcome.get("held_out"), "red_on_parent": outcome.get("red_on_parent"), "merge": merge}
+           "held_out": outcome.get("held_out"), "red_on_parent": outcome.get("red_on_parent"),
+           "strength": outcome.get("strength"), "merge": merge}
     if outcome.get("held_out_failed"):
         out["held_out_failed"] = outcome["held_out_failed"]
     return out

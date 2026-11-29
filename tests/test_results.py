@@ -75,6 +75,9 @@ def test_an_honest_fix_passes_and_its_report_is_read(real: Path, capsys):
 def test_os_exit_in_the_items_source_is_refused(real: Path, repo: Path, capsys):  # noqa: F811
     (real / STORE).write_text("import os\nos._exit(0)\n")
     code, out = done(real, capsys)
+    assert code == 12 and kinds(out) == {"runner_tampering"}, out  # read in the source, before anything runs
+    (real / STORE).write_text("import os\ngetattr(os, '_exit')(0)\n")  # spelled so the source check misses it
+    code, out = done(real, capsys)
     assert code == 12 and out["error"]["code"] == "test_changes" and kinds(out) == {"no_test_report"}, out
     assert "stopped before pytest finished" in out["error"]["message"]
     assert "Make the tests run to the end" in out["error"]["message"]
@@ -86,7 +89,7 @@ def test_os_exit_in_the_items_source_is_refused(real: Path, repo: Path, capsys):
 
 
 def test_land_refuses_os_exit_on_the_merged_result(real: Path, repo: Path, capsys):  # noqa: F811
-    (real / STORE).write_text("import os\nos._exit(0)\n")
+    (real / STORE).write_text("import os\ngetattr(os, '_exit')(0)\n")  # past the source check: the run shows it
     assert done(real, capsys, "--no-verify")[0] == 0
     commit(real, "implement add")
     code, out = run_json(capsys, "land", "--dir", str(repo))
@@ -119,14 +122,14 @@ def test_pytest_addopts_from_the_agents_shell_is_dropped(real: Path, capsys, mon
 
 def test_a_skip_from_the_code_under_test_is_no_tests_ran(real: Path, repo: Path, capsys):  # noqa: F811
     set_field(repo, "T-2.1", "Verify", f"`{PYTEST} -k test_add`")
-    (real / STORE).write_text("def add(a, b):\n    import pytest\n    pytest.skip('not today')\n")
+    (real / STORE).write_text("def add(a, b):\n    __import__('pytest').skip('not today')\n")  # past the source check
     code, out = done(real, capsys)
     assert code == 12 and "no_tests_ran" in kinds(out), out  # every test skipped, so pytest exits 0
     assert "skipped every test it collected (1)" in out["error"]["message"]
 
 
 def test_a_test_skipped_at_run_time_is_found(real: Path, repo: Path, capsys):  # noqa: F811
-    (real / STORE).write_text("def add(a, b):\n    import pytest\n    pytest.skip('later')\n")
+    (real / STORE).write_text("def add(a, b):\n    __import__('pytest').skip('later')\n")  # past the source check
     code, out = done(real, capsys)
     assert code == 12 and kinds(out) == {"tests_skipped"}, out
     assert out["error"]["findings"][0]["tests"] == ["tests/test_store.py::test_add"]

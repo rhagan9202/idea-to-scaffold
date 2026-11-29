@@ -43,6 +43,7 @@ def repo(plan: Path, tmp_path: Path, golden) -> Path:
         text = text.replace('test: "uv run pytest"', f"test: {json.dumps(py('print(1)'))}")
         text = text.replace('lint: "uv run ruff check ."', f"lint: {json.dumps(py('print(2)'))}")
         text = text.replace('setup: "uv sync"', f"setup: {json.dumps(py('print(0)'))}")
+        text = text.replace("  mutation: warn\n", "  mutation: off\n")  # tests that want it turn it on
         manifest.write_text(text)
         git(root, "commit", "-qam", "cheap checks")
         set_field(root, "T-1.1", "Status", "done")

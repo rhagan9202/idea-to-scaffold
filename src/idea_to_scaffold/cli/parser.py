@@ -19,7 +19,7 @@ GROUPS = {  # group: (what it is for, its commands in the order `its --help` lis
              "new import validate link show propose promote renumber scaffold"),
     "work": ("pick up an item and finish it", "next start done block backlog"),
     "lead": ("run the work from the integration branch",
-             "status claims brief adopt review gate land release waive unblock drop set-status"),
+             "status claims brief adopt review gate land heldout release waive unblock drop set-status"),
     "maintain": ("keep finished work honest", "drift verify stats gate-audit hooks"),
 }
 HIDDEN = ("hook",)  # run by the files `its hooks` writes, not by people
@@ -285,6 +285,41 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", required=True, help="why; recorded on the item and in the commit")
     s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_waive)
+
+    s = add("heldout", "keep items' held-out tests in a ref a clone doesn't fetch (refs/its/held-out), which land "
+                         "and gate run: add, list, rm or move them")
+    held = s.add_subparsers(dest="action", required=True, metavar="<action>")
+    h = held.add_parser("add", help="store held-out tests for an item (default: every file in its acceptance folder)",
+                        description="store held-out tests for an item: by default every file in tests/acceptance/<ID>/ "
+                                    "on disk, which stay there for you to edit, excluded from git")
+    h.add_argument("id", nargs="?", help="the item (leave it out with --shared)")
+    h.add_argument("files", nargs="*", metavar="FILE")
+    h.add_argument("--shared", action="store_true", help="store FILEs that every item's held-out tests share")
+    h.add_argument("--dir", default=".", help=dir_help)
+    h.add_argument("--no-push", action="store_true", help="keep the change local (by default it is pushed)")
+    h.add_argument("--json", action="store_true", help=json_help)
+    h = held.add_parser("list", help="the items with held-out tests, and where they are",
+                        description="the items with held-out tests, and where they are: the store, the folder, or both")
+    h.add_argument("dir", nargs="?", default=".", help=dir_help)
+    h.add_argument("--fetch", action="store_true", help="bring the store up to date from the remote first")
+    h.add_argument("--json", action="store_true", help=json_help)
+    h = held.add_parser("rm", help="take an item's held-out tests (or some of them) out of the store",
+                        description="take an item's held-out tests, or the FILEs named (paths in its folder), out "
+                                    "of the store")
+    h.add_argument("id")
+    h.add_argument("files", nargs="*", metavar="FILE")
+    h.add_argument("--dir", default=".", help=dir_help)
+    h.add_argument("--no-push", action="store_true", help="keep the change local (by default it is pushed)")
+    h.add_argument("--json", action="store_true", help=json_help)
+    h = held.add_parser("move", help="move an item's committed acceptance folder into the store",
+                        description="move an item's committed acceptance folder into the store, in one commit on "
+                                    "the integration branch (the files stay on disk, excluded from git; they are "
+                                    "still in the branch's history)")
+    h.add_argument("id")
+    h.add_argument("dir", nargs="?", default=".", help=dir_help)
+    h.add_argument("--no-push", action="store_true", help="keep the change local (by default it is pushed)")
+    h.add_argument("--json", action="store_true", help=json_help)
+    s.set_defaults(func=commands.cmd_heldout)
 
     s = add("release", "drop a claim: remove its worktree and delete its local branch")
     s.add_argument("id")

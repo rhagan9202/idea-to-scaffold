@@ -220,7 +220,7 @@ def test_new_lite_package_has_only_the_lite_docs(tmp_path: Path, capsys):
     assert not (dest / "planning/02-features.md").exists() and not (dest / "planning/06-project-plan.md").exists()
     assert "profile: lite" in (dest / "package.yaml").read_text()
     agents = (dest / "AGENTS.md").read_text()
-    assert "02-features.md" not in agents and "3. `07-backlog.md`" in agents
+    assert "02-features.md" not in agents and "`07-backlog.md` is **the only" in agents
     assert (dest / ".gitignore").read_text().strip().endswith("planning/backlog.json")
     errors = validate(Package.load(dest), check_links_current=False).errors
     assert not any("missing" in e or "never defined" in e or "broken link" in e for e in errors), errors

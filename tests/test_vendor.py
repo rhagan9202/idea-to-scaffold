@@ -8,7 +8,7 @@ from pathlib import Path
 from idea_to_scaffold.cli import main
 
 from .test_landing import git_identity, py, remote, repo  # noqa: F401 - fixtures
-from .test_loop import held_out
+from .test_loop import held_out, stored
 from .test_parallel import git, run_json, set_field
 
 STORE = ("from pathlib import Path\n\ndef test_store_adds():\n"
@@ -236,7 +236,7 @@ def test_branches_from_claude_copilot_and_codex_land_through_the_gate(repo: Path
                                                                        tmp_path: Path, capsys):
     """The phase 12 gate: three vendors' agents, none of which runs its, push work; its gate and land hold every
     one to the same rules, and only what passes lands."""
-    held_out(repo, {"T-2.1/test_store_held_out.py": STORE, "T-2.2/test_streak_held_out.py": STREAK})
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": STORE, "T-2.2/test_streak_held_out.py": STREAK})
     git(repo, "push", "-q", "origin", "main")
     for ident in ("T-2.1", "T-2.2"):
         assert run_json(capsys, "brief", ident, str(repo))[0] == 0  # what each vendor's agent is given
@@ -274,6 +274,6 @@ def test_branches_from_claude_copilot_and_codex_land_through_the_gate(repo: Path
     for ident in ("T-2.1", "T-2.2"):
         block = backlog[backlog.index(f"### {ident} "):].split("\n### ")[0]
         assert "**Status:** done" in block, block
-    assert git(repo, "for-each-ref", "refs/its/") == ""  # the fetched pull request went with the claim
+    assert git(repo, "for-each-ref", "refs/its/pull/") == ""  # the fetched pull request went with the claim
     _, stats = run_json(capsys, "stats", str(repo))
     assert stats["by_agent"]["claude"]["first_try"] == 0 and stats["by_agent"]["codex"]["first_try"] == 1

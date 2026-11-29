@@ -19,6 +19,8 @@ packages = ["src/${module}"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+# the held-out tests run only through commands.acceptance, which names their folder
+addopts = "--ignore=${acceptance}"
 
 [tool.ruff]
 line-length = 100

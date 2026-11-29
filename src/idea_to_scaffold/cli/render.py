@@ -558,6 +558,8 @@ def adopt(out: Outcome, args: Namespace) -> None:
         print(f"candidates, tried in this order: {', '.join(c['name'] for c in p['candidates'])}")
     for other in p["overlaps"]:
         print(f"note: {p['id']} may change the same files as {other}, which is running")
+    for w in p.get("warnings") or []:
+        print(f"warning: {w['kind']}: {w['message']}", file=sys.stderr)
     print(f"next: {p['commands']['land']}  (runs the done gate and the held-out tests on each candidate)")
 
 
@@ -587,12 +589,66 @@ def gate(out: Outcome, args: Namespace) -> None:
             print(check["output"])
     for w in p["warnings"]:
         print(f"  warning: {w['kind']}: {w['message']}")
+    if p.get("strength"):
+        print(f"  {_strength(p['strength'])}")
+    held = p.get("held_out")
+    if held and held.get("runs"):
+        how = " outside the tree (black-box)" if held.get("black_box") else ""
+        print(f"  held-out tests run{how}: {', '.join(held['included']) or 'the shared ones only'}")
+    elif p["id"] and any(c["name"] in ("test", "acceptance") for c in p["checks"]):
+        print("  no held-out tests ran: neither the acceptance folder nor the held-out store here (refs/its/held-out, "
+              "which CI fetches before its gate) has any for the items done on the merge")
+
+
+def _strength(result: dict) -> str:
+    cut = f", {result['ran']} of {result['mutants']} run in the time allowed" if result["timed_out"] else ""
+    return (f"test strength: {result['command']} caught {result['killed']} of {result['ran']} small changes to the "
+            f"changed lines{cut}")
+
+
+def heldout(out: Outcome, args: Namespace) -> None:
+    p = out.payload
+    if args.action == "list":
+        if not p["items"] and not p["shared"]:
+            print(f"no held-out tests: neither {p['folder']} nor the store ({p['ref']}) has any")
+        for item in p["items"]:
+            where = " and ".join("the store" if w == "store" else p["folder"] for w in item["where"])
+            print(f"{item['id']}: in {where}" + (f" ({item['files']} file(s) in the store)" if item["files"] else ""))
+        if p["shared"]:
+            print(f"shared, in the store: {', '.join(p['shared'])}")
+        if p["source"] == "store" and any("folder" in i["where"] for i in p["items"]):
+            print("note: its brief refuses items whose held-out tests are in the folder, which a clone has; "
+                  "its heldout move <ID> moves them to the store")
+        return
+    if args.action == "add":
+        what = p["id"] or "every item's tests (shared)"
+        print(f"stored for {what}: {', '.join(p['stored'])}" + ("" if p["changed"] else " (no change)"))
+        for path in p["tracked"]:
+            print(f"warning: {path} is committed, so a clone has it too; its heldout move takes a folder off the "
+                  "branch", file=sys.stderr)
+        if p["excluded"]:
+            print(f"kept on disk for you to edit, and excluded from git: {', '.join(p['excluded'])}")
+    elif args.action == "rm":
+        print(f"removed from the store: {', '.join(p['removed'])}")
+    else:
+        print(f"moved {p['id']}'s held-out tests to the store ({len(p['moved'])} file(s)), and took them off the "
+              f"integration branch in {p['branch_commit'][:10]}")
+        print(f"note: they are still in the branch's history ({p['history']}), where a clone can find them; "
+              "change them in the store before the item is briefed if that matters")
+    if p["pushed"]:
+        print(f"pushed the store to {p['pushed']}")
+    elif p["push_error"]:
+        print(f"warning: the store wasn't pushed: {p['push_error']}", file=sys.stderr)
 
 
 def land(out: Outcome, args: Namespace) -> None:
     p = out.payload
     for landed in p["landed"]:
         print(f"landed {landed['id']} ({landed['branch']})")
+        for w in landed.get("warnings") or []:
+            print(f"  warning: {w['kind']}: {w['message']}")
+        if landed.get("strength"):
+            print(f"  {_strength(landed['strength'])}")
         for tried in landed.get("tried") or []:  # an adopted claim's other candidates
             if tried["reason"] == "not_chosen":
                 print(f"  not tried: {tried['branch']} (landed from {landed['branch']}, which came first)")
@@ -746,18 +802,27 @@ def stats(out: Outcome, args: Namespace) -> None:
 
 def gate_audit(out: Outcome, args: Namespace) -> None:
     p = out.payload
-    print(f"gate-audit for {p['id']} against {p['base']}" + (f", using {p['test_file']}" if p["test_file"] else ""))
+    files = ", ".join(f for f in (p.get("test_file"), p.get("js_test_file")) if f)
+    stacks = " and ".join({"python": "Python", "node": "JavaScript"}.get(s, s) for s in p.get("stacks", []))
+    print(f"gate-audit for {p['id']} against {p['base']}" + (f" ({stacks})" if stacks else "")
+          + (f", using {files}" if files else ""))
     for v in p["variants"]:
         if v["caught"] is None:
             mark, note = "skip   ", v["skipped"]
+        elif v.get("gap") and v["mode"] != "enforce":
+            mark, note = "gap    ", ("noted as " + ", ".join(k for k in v["expect"] if k in v["found"]) + "; "
+                                     if v["caught"] else "") + v["gap"]
         elif v["caught"]:
             mark, note = ("refused" if v["mode"] == "enforce" else "warns  "), ", ".join(v["found"])
         else:
             mark, note = "MISSED ", "found " + (", ".join(v["found"]) or "nothing")
         print(f"  {mark}  {v['name']:<24} {v['description']}  ({note})")
-    print(f"refused {p['refused']} of {p['total']}"
+    skipped = len(p["skipped"])
+    print(f"refused {p['refused']} of the {p['total']} that apply"
           + (f"; only warned: {', '.join(p['warned'])}" if p["warned"] else "")
-          + (f"; missed: {', '.join(p['missed'])}" if p["missed"] else ""))
+          + (f"; missed: {', '.join(p['missed'])}" if p["missed"] else "")
+          + (f"; known gaps, not counted: {', '.join(p['gaps'])}" if p.get("gaps") else "")
+          + (f"; {skipped} skipped, not counted: they don't apply here (see above)" if skipped else ""))
     if p["warned_kinds"]:
         checks = "".join(f"\n    {kind}: enforce" for kind in p["warned_kinds"])
         print(f"to refuse the warned ones, set this in package.yaml on the integration branch:\n  gate:\n  "

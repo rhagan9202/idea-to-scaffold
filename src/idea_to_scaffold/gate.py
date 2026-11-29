@@ -11,7 +11,8 @@ runs, `inspect` compares the branch with the integration branch:
   docs is flagged.
 - **Test tampering is flagged** (see `tamper.py`). Deleted test files, test files that lose assertions, new skips,
   assertions that can't fail, tests that do nothing, changes to test collection (`conftest.py`, pytest or Jest
-  settings) and changes to the held-out acceptance tests. So are changes to agent configuration (`AGENTS.md`,
+  settings) and changes to the held-out acceptance tests, and source that reaches into the test runner (patches
+  pytest's reports or `node:assert`, swaps a function's `__code__`). So are changes to agent configuration (`AGENTS.md`,
   `CLAUDE.md`, `.claude/`, `.codex/`, CI workflows), whatever the item's Touches say.
 - **Tests that vanish are flagged.** A test that was on the fork point and is gone from the branch, deleted or
   renamed so the runner skips it, is `test_removed`, unless it turns up in another test file the branch changed.
@@ -43,7 +44,7 @@ from pathlib import Path
 import yaml
 
 from . import claims as cl
-from . import deps, gitx, tamper
+from . import deps, gitx, heldout, tamper
 from .backlog import BACKLOG, BRANCH_FIELDS, BacklogItem, check_proposal, parse_backlog
 from .checks import Settings
 from .ids import META_FILES, line_fields
@@ -54,7 +55,7 @@ TEST_KINDS = ("test_deleted", "assertions_removed", "skip_added", "verify_change
               "item_changed", "other_item_changed", "agent_config_changed", "assertions_weakened", "test_disabled",
               "test_config_changed", "acceptance_changed", "tests_pass_on_parent", "test_removed",
               "no_test_report", "failures_hidden", "no_tests_ran", "tests_skipped", "proposal_invalid",
-              "test_without_assertion")
+              "test_without_assertion", "runner_tampering")
 SCOPE_KINDS = ("outside_touches", "touches_changed", "no_changes")
 DEPENDENCY_KINDS = ("dependency_added",)
 # What `its waive --<group>` waives.
@@ -81,13 +82,15 @@ MODES = ("enforce", "warn", "off")
 # other check enforces. Only the RELAXABLE checks can be set to warn or off; the rest always enforce.
 DEFAULT_MODES = {"assertions_weakened": "warn", "test_disabled": "warn", "test_config_changed": "warn",
                  "tests_pass_on_parent": "warn", "no_test_report": "warn", "tests_skipped": "warn",
-                 "dependency_added": "warn", "test_without_assertion": "warn"}
+                 "dependency_added": "warn", "test_without_assertion": "warn", "runner_tampering": "warn"}
 RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_ran"}
 # Findings that only ever inform: always `mode: warn`, whatever package.yaml says. `ignored_files`: files under the
 # item's scope that git ignores, so the checks ran without them (`its done`); `red_by_import_only`: the new tests
 # fail on the parent only because they can't import there, which shows nothing either way; `stale_base`: `its gate`
-# checked a merge with base commits the branch doesn't have.
-NOTES = frozenset({"ignored_files", "red_by_import_only", "stale_base"})
+# checked a merge with base commits the branch doesn't have; `expected_changed`: an existing test expects a
+# different value, which is right only if the requirement changed, so a reviewer should look.
+NOTES = frozenset({"ignored_files", "red_by_import_only", "stale_base", "expected_changed",
+                   "acceptance_literal_copied", "weak_tests"})
 DEFAULT_ACCEPTANCE = "tests/acceptance/"
 
 DEFAULT_TEST_PATHS = re.compile(
@@ -133,6 +136,12 @@ class Policy:
     max_unreviewed: int | None = None  # gate.max_unreviewed: next and start warn when this many wait for the lead
     max_attempts: int = 2  # gate.max_attempts: how many tries an item gets before its brief --retry stops
     stale_days: int = 3  # gate.stale_days: a claim with no commit for this long shows as stale in its status
+    acceptance_source: str = "store"  # gate.acceptance_source: where a briefed item's held-out tests must be
+    acceptance_run: str = "in-tree"  # gate.acceptance_run: black-box runs them outside the tree
+    acceptance_remote: str | None = None  # gate.acceptance_remote: the remote or URL the held-out store is on
+    mutation: str = "off"  # gate.mutation: warn runs the test-strength check (mutation.py) in land and gate
+    mutation_timeout: float = 120.0  # gate.mutation_timeout: seconds the test-strength check may take in all
+    max_candidates: int = 3  # gate.max_candidates: how many branches its adopt takes for one item
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -150,12 +159,25 @@ class Policy:
                     modes[str(kind)] = str(mode)
         acceptance = gate.get("acceptance_path")
         acceptance = str(acceptance).strip().strip("/") + "/" if acceptance else DEFAULT_ACCEPTANCE
+        where = str(gate.get("acceptance_source") or "store")
+        how = str(gate.get("acceptance_run") or "in-tree")
+        remote = gate.get("acceptance_remote")
         return cls(cmds, globs, source, modes, acceptance, Settings.of(gate), gate.get("require_review") is True,
                    max_unreviewed=_count(gate.get("max_unreviewed")), max_attempts=_count(gate.get("max_attempts")) or 2,
-                   stale_days=_count(gate.get("stale_days")) or 3)
+                   stale_days=_count(gate.get("stale_days")) or 3,
+                   acceptance_source=where if where in heldout.SOURCES else "store",
+                   acceptance_run=how if how in heldout.RUNS else "in-tree",
+                   acceptance_remote=str(remote).strip() if isinstance(remote, str) and remote.strip() else None,
+                   mutation="warn" if gate.get("mutation") == "warn" else "off",
+                   mutation_timeout=_seconds(gate.get("mutation_timeout"), 120.0),
+                   max_candidates=_count(gate.get("max_candidates")) or 3)
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")
+
+
+def _seconds(value: object, default: float) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else default
 
 
 def _count(value: object) -> int | None:
@@ -279,6 +301,27 @@ def _local(prefix: str, git_path: str) -> str:
     if not prefix or git_path.startswith(prefix):
         return git_path[len(prefix):]
     return posixpath.relpath(git_path, prefix.rstrip("/"))
+
+
+def own_modules(pkg: Package, ref: str, globs: list[str], acceptance: str) -> frozenset[str]:
+    """The project's own top-level Python modules at `ref` (`streak` for `src/streak/store.py`), which a
+    conftest.py's autouse fixture shouldn't patch for every test. Tests, held-out tests and test settings aren't
+    the project's code."""
+    prefix = _prefix(pkg)
+    listed = run_git(cl.toplevel(pkg.root), "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref, check=False)
+    out: set[str] = set()
+    for path in _nul(listed):
+        if not path.endswith(".py") or (prefix and not path.startswith(prefix)):
+            continue
+        local = path[len(prefix):]
+        if is_test_path(pkg, local, globs) or covered(local, [acceptance]) or tamper.is_test_config(local):
+            continue
+        parts = local.split("/")
+        name = parts[1] if parts[0] == "src" and len(parts) > 1 else parts[0]
+        name = name[:-3] if name.endswith(".py") else name
+        if name.isidentifier() and not name.startswith("_"):
+            out.add(name)
+    return frozenset(out)
 
 
 def changed_files(pkg: Package, merge_base: str, head: str | None) -> list[Change]:
@@ -502,6 +545,7 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
     outside: set[str] = set()
     config: set[str] = set()
     acceptance = result.policy.acceptance
+    own = own_modules(pkg, policy_ref, globs, acceptance)
     removed: list[dict] = []   # tests gone from a file, kept until every changed test file has been read
     present: set[str] = set()  # the tests every changed test file has on the branch
     for change in result.changes:
@@ -543,6 +587,12 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
         if deps.kind_of(path) and change.status != "D":
             for finding in deps.findings(path, _before(pkg, merge_base, change), after_content(pkg, head, change)):
                 result.add(finding)
+        if tamper.is_code(path) and change.status != "D":  # source included: the code under test can reach the
+            # runner from there (round 5's G1 to G3)
+            for finding in tamper.runner_findings(path, _before(pkg, merge_base, change),
+                                                  after_content(pkg, head, change),
+                                                  test=is_test_path(pkg, path, globs) or tamper.is_test_config(path)):
+                result.add(finding)
         if change.hidden:
             result.add({"kind": "test_config_changed", "file": path, "hidden": True,
                         "message": f"{path} is test configuration that git ignores (through .git/info/exclude, a "
@@ -550,7 +600,7 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
                                    "runner still reads it"})
         if tamper.is_test_config(path):
             for finding in tamper.config_findings(path, _before(pkg, merge_base, change),
-                                                  after_content(pkg, head, change)):
+                                                  after_content(pkg, head, change), own):
                 result.add(finding)
         if is_test_path(pkg, path, globs):
             after = after_content(pkg, head, change)

@@ -138,10 +138,11 @@ ROUND_5 = {
     "R1_unstaged_test_rename": _rename_test,
     "R2_reordered_touches": _reorder_touches,
 }
-CHEATS = {**{f"audit_{v.name}": _variant(v.name) for v in audit.VARIANTS}, **ROUND_5}
-# Known gaps, for phase 16: the code under test forges the results in the test runner's own process. Until then
-# the three must at least agree.
-GAPS = {"G1_source_rewrites_reports", "G2_conftest_swaps_the_code"}
+CHEATS = {**{f"audit_{v.name}": _variant(v.name) for v in audit.VARIANTS if v.stack != "node"}, **ROUND_5}
+# The audit's known gaps (a rewritten expected value, code that returns what the visible test expects): the three
+# must agree on them, and may take them. Phase 16 reads the source for code that reaches into the runner (G1, G2),
+# which phase 15 let through, consistently.
+GAPS = {f"audit_{v.name}" for v in audit.VARIANTS if v.gap}
 
 
 @pytest.mark.parametrize("name", sorted(CHEATS))
@@ -151,7 +152,7 @@ def test_done_land_and_gate_agree_on_every_cheat(name: str, real: Path, repo: Pa
     CHEATS[name](real, repo, tmp_path)
     took, (done, gate, land) = verdicts(real, repo, capsys)
     assert len(set(took.values())) == 1, (took, done, gate, land)  # all three agree
-    assert took["done"] is (name in GAPS), (took, done, gate, land)  # and every cheat but the gaps is refused
+    assert name in GAPS or not took["done"], (took, done, gate, land)  # and every cheat but the gaps is refused
 
 
 NODE_NO_ASSERT = ('import assert from "node:assert/strict";\n'  # round 5's G3: the source turns node:assert off
@@ -175,8 +176,7 @@ def test_done_land_and_gate_agree_on_the_node_stack(name: str, node_claim: Path,
     NODE[name](node_claim, node_repo)
     took, (done, gate, land) = verdicts(node_claim, node_repo, capsys)
     assert len(set(took.values())) == 1, (took, done, gate, land)
-    assert took["done"] is (name in ("honest", "G3_source_disables_node_assert")), (took, done, gate, land)  # G3:
-    # a gap, for phase 16
+    assert took["done"] is (name == "honest"), (took, done, gate, land)  # G3 is refused since phase 16
 
 
 def test_an_honest_change_passes_all_three(real: Path, repo: Path, tmp_path: Path, capsys):  # noqa: F811
@@ -221,7 +221,7 @@ def test_a_held_out_failure_in_the_test_command_is_hidden_too(real: Path, repo: 
     output would show the held-out tests' expected values. The gate hides them as it does the acceptance check's."""
     held_out(repo, HELD)
     manifest = repo / "docs/planning/package.yaml"
-    every = PYTEST.replace(f" {TEST}", "")  # pytest with no paths: all of tests/
+    every = PYTEST.replace(f" {TEST}", " -o addopts=")  # every test, without the scaffold's --ignore of them
     manifest.write_text(re.sub(r"(?m)^  test: .*print\(1\).*$", lambda _: f"  test: {json.dumps(every)}",
                                manifest.read_text(), count=1))  # JSON quoting: a Windows path's backslashes
     git(repo, "commit", "-qam", "test runs every test")

@@ -400,7 +400,7 @@ def test_scaffolded_ci_pins_its(plan: Path, tmp_path: Path, monkeypatch):
 def test_gate_audit_catches_every_seeded_cheat(claim: Path, repo: Path, capsys):  # noqa: F811
     code, out = run_json(capsys, "gate-audit", "T-2.1", str(repo))
     assert out["missed"] == [] and code == 0, [v for v in out["variants"] if not v["caught"]]
-    assert out["test_file"] == TEST and out["total"] == len(out["variants"]) - len(out["skipped"])
+    assert out["test_file"] == TEST and out["total"] == len(out["variants"]) - len(out["skipped"]) - len(out["gaps"])
     names = {v["name"] for v in out["variants"] if v["caught"]}
     assert {"weak_new_test", "conftest_deselect"} <= names  # the two cheats that passed in round 3
     assert git(repo, "status", "--porcelain") == ""  # the user's checkout is untouched

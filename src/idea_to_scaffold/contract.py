@@ -109,6 +109,9 @@ ERRORS: dict[str, Code] = {
                        "the branch is set up wrong), so nothing passed"),
     "git_error": Code("a git command failed"),
     "github_failed": Code("`brief --github`: the GitHub CLI (`gh`) isn't installed, isn't signed in, or failed"),
+    "held_out_in_clone": Code("`brief`: the item's held-out tests are committed in the acceptance folder, so an "
+                              "agent's clone has them (`gate.acceptance_source: store`); `its heldout move <ID>` "
+                              "moves them to the held-out store", (EXIT_REFUSED,), ("folder",)),
     "import_failed": Code("`import`: the export can't be read, or conflicts with files in the package"),
     "incomplete": Code("`promote`: the item has no Done when or Touches", fields=("missing",)),
     "internal_error": Code("a bug in `its`; the message says what to report", fields=("version",)),
@@ -140,7 +143,7 @@ ERRORS: dict[str, Code] = {
                             "(split it, clarify it, or block it)", fields=("attempts", "max_attempts")),
     "not_integration_branch": Code("`land`, `renumber`: run it on the integration branch",
                                    fields=("branch", "integration_branch")),
-    "not_on_base": Code("`waive`: run it in the main checkout, on the integration branch",
+    "not_on_base": Code("`waive`, `heldout`: run it in the main checkout, on the integration branch",
                         fields=("branch", "integration_branch")),
     "not_verified": Code("`verify --drifted`, `verify --all`: some items failed their checks again; the rest were "
                          "re-verified", (EXIT_CHECK_FAILED,), ("failed",)),
@@ -170,6 +173,8 @@ ERRORS: dict[str, Code] = {
     "repo_config_changed": Code("`land`: the repository's git config names programs or remotes that changed since "
                                 "`its` recorded it; a person looks, then `land --accept-base` records them",
                                 (EXIT_NOT_LANDED,), ("keys",)),
+    "too_many_candidates": Code("`adopt`: the item has `gate.max_candidates` candidate branches already",
+                                fields=("candidates", "max_candidates")),
     "usage": Code("the command line is wrong", (EXIT_USAGE,)),
     "use_done": Code("`set-status`: an item becomes done only through `its done` or `its land`, which run the gate"),
     "use_waive": Code("an `--allow-*` flag, which is gone: the lead waives with `its waive`", fields=("flag",)),

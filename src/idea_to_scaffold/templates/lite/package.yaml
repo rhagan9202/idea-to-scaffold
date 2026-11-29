@@ -21,6 +21,7 @@ commands:
   setup: "uv sync"
   test: "uv run pytest"
   lint: "uv run ruff check ."
+  acceptance: "uv run pytest tests/acceptance"   # the held-out tests: its land and its gate run them
   run: ""
 
 artifacts:

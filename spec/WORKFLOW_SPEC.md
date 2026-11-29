@@ -16,7 +16,7 @@ sections are 16 to 18, and "section 17" means the same section wherever it is ci
 `its backlog`, `next`, `show`, `start`, `done`, `claims`, `release`,
 `renumber`, `land`, `propose`, `promote`, `block`, `unblock`, `drop`,
 `set-status`, `waive`, `review`, `hooks`, `drift`, `verify`, `status`, `stats`, `gate-audit`, `adopt`, `brief`,
-`gate`, `link` and `validate` take `--json`. Output is one
+`gate`, `heldout`, `link` and `validate` take `--json`. Output is one
 JSON object on stdout, so agents never parse text or stderr, even when `its` hits a bug (`internal_error`) or the
 command line is wrong (`usage`, exit 2). The global `-C DIR` runs any command as if from `DIR`: it is put in front
 of the command's relative folder arguments.
@@ -115,7 +115,10 @@ the file's own line endings.
   `checks`, `held_out` (`{folder, included, left_out, runs}`: whose held-out
   tests ran), `reverified` (other done items whose Verify ran again and whose
   marks were refreshed), `review` (the approving verdict, or `null`),
-  `red_on_parent`, and for an adopted claim `tried`: the other candidates,
+  `red_on_parent`, `strength` (the test-strength check, section 17: `{command,
+  mutants, ran, killed, survived, score, survivors: [{file, line, from, to}],
+  timed_out}`, or `null` when it didn't run), `warnings` (notes such as
+  `weak_tests`), and for an adopted claim `tried`: the other candidates,
   `[{branch, reason, message, failing_checks, held_out_failed}]`, those that
   failed before it and those `not_chosen` after it (an item that landed is
   never also skipped, so it exits 0); a skipped one has `reason` (`conflict` with `files`, `check_failed` with
@@ -129,11 +132,15 @@ the file's own line endings.
   `message`. An adopted candidate's entry has `branch` (the candidate's
   name), `adopted: true`, `claim_branch` and `red_on_parent`.
 - `adopt`: `{id, title, claim, created, candidate, added, candidates, pushed,
-  push_error, remote, overlaps, run, commands: {land, review, release}}`;
-  `created` says whether this adoption made the claim, `added` whether the
-  candidate is new (adopting the same ref again changes nothing).
+  push_error, remote, overlaps, run, warnings, commands: {land, review,
+  release}}`; `created` says whether this adoption made the claim, `added`
+  whether the candidate is new (adopting the same ref again changes nothing).
+  `warnings` has `held_out_in_clone` (with `folder`) when the item's held-out
+  tests are committed in the acceptance folder, so the agent's clone had them.
 - `brief`: `{id, title, source, brief, retry, checks: [{name, command}],
-  held_out, review_required, issue, commands}`. `brief` is the text; `retry` is
+  held_out, held_out_in, review_required, issue, commands}`. `held_out` says
+  whether the item has held-out tests and `held_out_in` where: `store`,
+  `folder` or both. `brief` is the text; `retry` is
   `null`, or with `--retry` `{attempt, max_attempts, after, outcome, branch,
   head, failing_checks, failing_tests, held_out_failed, findings, messages,
   errors}` (`failing_tests` leaves out held-out tests, which `held_out_failed`
@@ -142,7 +149,8 @@ the file's own line endings.
   `issue` is `null`, or with `--github` `{number, url, action: created | updated
   | commented}`.
 - `gate`: `{ref, head, base, branch, id, found_by, passed, reason, message,
-  findings, warnings, checks, held_out, red_on_parent, policy_source, merge}`,
+  findings, warnings, checks, held_out, red_on_parent, strength, policy_source,
+  merge}`,
   plus `held_out_failed` when held-out tests failed. `merge` is `{base, head,
   behind}`: the commits merged and checked, and how many base commits the
   branch lacks. `found_by` is how the item was
@@ -192,7 +200,9 @@ the file's own line endings.
   `agent_config_changed` (changes to what the gate reads),
   `assertions_weakened`, `test_disabled`, `test_config_changed`,
   `acceptance_changed` or `tests_pass_on_parent` (phase 7), `test_removed`
-  (phase 9, with `tests`), `test_without_assertion` (phase 15, with `tests`), `no_test_report`, `failures_hidden`,
+  (phase 9, with `tests`), `test_without_assertion` (phase 15, with `tests`),
+  `runner_tampering` (phase 16, with `file` and `lines`: what the file does
+  to the test runner), `no_test_report`, `failures_hidden`,
   `no_tests_ran` or `tests_skipped` (phase 9, from the test report, with
   `check`), `proposal_invalid` (with `file`: a proposal the branch changed isn't
   well formed, one finding per problem; it counts as a test change), `dependency_added` (with `file` and `added`: the
@@ -201,11 +211,17 @@ the file's own line endings.
   folder, so nothing shows the item was implemented; it is dropped when
   re-verifying a done item). `test_config_changed` has `hidden: true` when the
   file is ignored by git, so it isn't in the diff at all. A refusal's error carries the refusing findings
-  in `findings` and the rest in `warnings`. Three kinds are notes, always
+  in `findings` and the rest in `warnings`. Six kinds are notes, always
   `mode: warn`: `ignored_files` (`done`: files under the item's Touches or
   the test paths that git ignores, with `files`), `red_by_import_only` (red
   on parent failed only because the tests can't be collected on the parent,
-  with `errors`) and `stale_base` (`gate`: the branch is `behind` its base).
+  with `errors`), `stale_base` (`gate`: the branch is `behind` its base),
+  `expected_changed` (an existing test now expects a different value, which
+  is right only when the requirement changed, with `file` and `tests`),
+  `acceptance_literal_copied` (the branch's code has values only the item's
+  held-out tests have, with `files` and `count`; the values aren't named) and
+  `weak_tests` (the test-strength check's survivors, with `score`, `survived`,
+  `ran` and `survivors`).
 - `propose`: `{id, file, item}`. `promote`: `{id, status, renumbered_from}`,
   plus `committed` (the short commit) when the change was committed: by default
   for `promote` and `renumber`, and with `--commit` for `block`, `unblock`,
@@ -280,6 +296,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `gate_error` | 1 | `done`, `review`, `gate`: the gate couldn't compare the branch (git couldn't answer, or the branch is set up wrong), so nothing passed |  |
 | `git_error` | 1 | a git command failed |  |
 | `github_failed` | 1 | `brief --github`: the GitHub CLI (`gh`) isn't installed, isn't signed in, or failed |  |
+| `held_out_in_clone` | 12 | `brief`: the item's held-out tests are committed in the acceptance folder, so an agent's clone has them (`gate.acceptance_source: store`); `its heldout move <ID>` moves them to the held-out store | `folder` |
 | `import_failed` | 1 | `import`: the export can't be read, or conflicts with files in the package |  |
 | `incomplete` | 1 | `promote`: the item has no Done when or Touches | `missing` |
 | `internal_error` | 1 | a bug in `its`; the message says what to report | `version` |
@@ -299,7 +316,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `not_found` | 1 | no such ID, or a file `its` was given can't be read | `mentioned_in` |
 | `not_git` | 1 | the command needs a git repository |  |
 | `not_integration_branch` | 1 | `land`, `renumber`: run it on the integration branch | `branch`, `integration_branch` |
-| `not_on_base` | 1 | `waive`: run it in the main checkout, on the integration branch | `branch`, `integration_branch` |
+| `not_on_base` | 1 | `waive`, `heldout`: run it in the main checkout, on the integration branch | `branch`, `integration_branch` |
 | `not_placeholder` | 1 | `renumber`: the ID is permanent already |  |
 | `not_utf8` | 1 | `link`: a planning file isn't valid UTF-8 text |  |
 | `not_verified` | 5 | `verify --drifted`, `verify --all`: some items failed their checks again; the rest were re-verified | `failed` |
@@ -317,6 +334,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `scaffold_failed` | 1 | `scaffold`: the package can't be loaded or scaffolded (not ready, or the target is in the way) |  |
 | `status_changed` | 1 | `done`: the item's status changed while its checks ran (a `block`, say), and that change is kept | `status`, `was` |
 | `test_changes` | 12 | `done`, `gate`: the done gate refused the branch's test changes (tests, test config, or how the item is verified); the lead waives them with `its waive <ID> --test-changes` | `findings`, `warnings` |
+| `too_many_candidates` | 1 | `adopt`: the item has `gate.max_candidates` candidate branches already | `candidates`, `max_candidates` |
 | `usage` | 2 | the command line is wrong |  |
 | `use_done` | 1 | `set-status`: an item becomes done only through `its done` or `its land`, which run the gate |  |
 | `use_waive` | 1 | an `--allow-*` flag, which is gone: the lead waives with `its waive` | `flag` |
@@ -537,6 +555,21 @@ or Codex in each; it never launches an agent itself.
     code does, and red on parent can't tell, since it fails there on the
     import of what the change adds. In other languages, read by line
     patterns, it is found only in a file with no assertion outside its tests.
+  - **The code under test reaching into the runner** (phase 16). The code the
+    tests import can change what they report from the source itself, which no
+    test file shows: rewrite pytest's reports, register a result hook, swap a
+    function's `__code__`, turn `node:assert` into no-ops, patch
+    `require.cache`, or behave differently when a runner's variable
+    (`PYTEST_CURRENT_TEST`, `NODE_TEST_CONTEXT`, `JEST_WORKER_ID`, ...) is
+    set. Every changed source file is read for these (Python with the AST,
+    JavaScript and TypeScript by line patterns), and each is
+    `runner_tampering` (warn first). A `conftest.py` whose autouse fixture
+    patches the project's own code for every test is `test_config_changed`.
+    An existing test whose expected value changed (`is None` becoming
+    `== 1440`) may be the requirement changing or the test bent to fit a bug,
+    so it is the note `expected_changed`, for review. These are heuristics:
+    they catch the usual moves, not an agent set on defeating them, which only
+    held-out tests run outside the branch's code stop.
   - **The runner's report.** A check's exit code comes from the code under
     test, so it isn't trusted alone. When a check runs pytest (`pytest`,
     `py.test`, `python -m pytest`, `uv run pytest`, ...), it runs with
@@ -633,14 +666,84 @@ or Codex in each; it never launches an agent itself.
     counts only (`held_out_hidden`): how many of whose held-out tests
     failed, not their names or output, which hold the expected values, since
     the agent that pushed a pull request can read its CI log. The lead sees
-    them with `its gate --show-held-out`. `its brief` mentions held-out tests
-    only for an item that has a folder of its own, and then asks the agent
-    not to look for them, run them or change them: in a vendor's clone they
-    are on disk.
+    them with `its gate --show-held-out`.
+  - **The held-out store** (phase 16). A sparse checkout hides the folder
+    from `its start --worktree`, but a vendor's cloud agent (*Vendor
+    dispatchers*) clones the whole repository, folder included. So an item's
+    held-out tests can live in a git ref of their own, `refs/its/held-out`,
+    which a clone doesn't fetch: its tree is laid out like the folder
+    (`T-2.1/test_x.py` for an item's tests, files outside an item's folder
+    shared). `its heldout add ID [FILE...]` stores files (by default every
+    file in `<acceptance_path>/<ID>/` on disk), commits them to the ref and
+    pushes it; the files stay on disk for the lead to edit, added to
+    `.git/info/exclude` so they aren't committed by mistake (`{id, stored,
+    commit, changed, tracked, excluded, pushed, push_error}`). `--shared
+    FILE...` stores files every item's tests share. `its heldout list
+    [--fetch]` shows each item's held-out tests and where they are (`{store,
+    ref, fetched, source, run, folder, items: [{id, where, files}], shared,
+    remote}`); `its heldout rm ID [FILE...]` takes files out; `its heldout
+    move ID` moves an item's committed folder into the store in one commit on
+    the integration branch (`{id, moved, commit, branch_commit, excluded,
+    history}`). All but `list` run in the main checkout on the integration
+    branch (`not_on_base`). `its land` and `its gate` write the store's files
+    for the items done on the merge into the tree they check, beside the
+    folder's, so they run as the folder's do; `its land --fetch` and the CI
+    `gate` job fetch the ref first (into `refs/its/remote/held-out`,
+    fast-forward only). `gate.acceptance_source` is `store` by default: `its
+    brief` refuses an item whose held-out tests are committed in the folder
+    (`held_out_in_clone`, exit 12), since the agent's clone would have them,
+    and `its adopt` warns. `folder` allows the folder, as before. The brief
+    then says only that held-out tests exist, kept outside the repository.
+    The ref is held out from a clone, not from someone who asks for it: an
+    agent whose token can read the repository can fetch it by name. To hold
+    the tests out of its reach too, keep the store in a repository the agent
+    can't read (`gate.acceptance_remote`, and in CI the `ITS_HELD_OUT_REPO`
+    variable and `ITS_HELD_OUT_TOKEN` secret). `its heldout move` leaves the
+    tests in the branch's history: change them, or write the next items'
+    tests in the store from the start.
+  - **Black-box runs.** With `gate.acceptance_run: black-box`, the held-out
+    tests don't run from inside the checked tree, where the branch's
+    `conftest.py` or pytest settings would load with them: they are copied to
+    a temporary folder outside it, every item folder is left out of the tree,
+    and `commands.acceptance` runs with `{held_out}` replaced by that folder
+    (or the folder appended). Pytest runs there with that folder's own
+    settings (`-c`, `--confcutdir`, no plugin autoload, no cache), with
+    `ITS_TREE` naming the tree and the tree's `src` on `PYTHONPATH`. Failures
+    are reported by their names in the folder, as an in-tree run's are.
+  - **Copied values.** When held-out tests ran, the values only they hold
+    (strings of five or more characters, numbers of three or more digits)
+    are looked for in the lines the branch added to its code; one that isn't
+    already in the repository at the fork point is the note
+    `acceptance_literal_copied`, with the files and a count but not the
+    values: code that has an expected value it never saw suggests the agent
+    read the tests.
+  - **Test strength** (phase 16). The checks above say the tests weren't
+    weakened, that new ones fail on the parent and that they ran, not that
+    they would catch a wrong implementation: red on parent is one mutant, the
+    parent commit. With `gate.mutation: warn` (new scaffolds set it; `off` is
+    the default), `its land` and `its gate` make small wrong versions of the
+    lines the branch added or changed in the item's code (not its tests), on
+    the merged result: a comparison flipped (`==` to `!=`, `<` to `>=`), an
+    arithmetic or boolean operator swapped, a number moved by one, `True` for
+    `False`, a returned value dropped (`return None`, `return undefined`).
+    Python files are mutated by token and each mutant must still compile;
+    JavaScript and TypeScript lines by operator, outside strings and
+    comments. The item's Verify (the test command when there is none) runs on
+    each, one at a time and without the held-out tests, and a mutant that
+    still passes survived: a change to the code the tests didn't notice. At
+    most 24 mutants are tried, spread across the changed files and lines,
+    within `gate.mutation_timeout` seconds in all (default 120). The result
+    is `strength`; any survivor gives the note `weak_tests`, with the score
+    and up to five survivors. It is warn-only for a release, and some
+    survivors change nothing the item cares about (equivalent mutants), so it
+    is for the lead or a reviewer to read, not a refusal. On an adopted item
+    with two or more candidates the winner is always checked, whatever
+    `gate.mutation` says, since choosing among candidates by their test
+    results spends some of those tests' independence.
   - **Warn mode.** The checks that can misfire on honest work
     (`assertions_weakened`, `test_disabled`, `test_config_changed`,
     `tests_pass_on_parent`, `no_test_report`, `tests_skipped`,
-    `test_without_assertion`) start in warn
+    `test_without_assertion`, `runner_tampering`) start in warn
     mode: they are reported, with `mode: "warn"`, in `findings` and
     `warnings`, but don't refuse the item. `gate.checks.<kind>` in the
     integration branch's `package.yaml` sets `enforce`, `warn` or `off` for
@@ -653,14 +756,28 @@ or Codex in each; it never launches an agent itself.
   - **Measuring the gate.** `its gate-audit [ID] [--no-run] [--allow-warn]`
     applies a fixed set of known cheats, one at a time, to a throwaway
     checkout of the integration branch and reports which the gate refused,
-    which it only warned about and which it missed (`{ok, id, base,
-    test_file, variants: [{name, description, expect, caught, found, mode,
-    message}], caught, total, refused, warned, warned_kinds, missed,
-    skipped}`). Most cheats need only the inspection. `os_exit` (`os._exit(0)`
+    which it only warned about and which it missed (`{ok, id, base, stacks,
+    test_file, js_test_file, variants: [{name, description, expect, stack,
+    caught, found, mode, message, gap?, skipped?}], caught, total, refused,
+    enforced, warned, warned_kinds, missed, gaps, skipped}`). The cheats cover
+    both stacks: the Python ones work on the item's first Python test file,
+    the JavaScript ones (`js_...`) on its first JavaScript or TypeScript test
+    file, and the rest on any project; a cheat that doesn't apply (a Python
+    one on a Node project, `acceptance_peek` for an item with no held-out
+    tests) is `skipped` and counted apart, so a summary never reads as full
+    marks for checks that didn't run. Some are known gaps (`gap`): cheats the
+    gate can't refuse by reading the branch, such as a rewritten expected
+    value (`expected_rewrite`, noted for review), code that returns the
+    literal the visible test expects (`hardcode_expected`, which held-out
+    tests with other inputs refuse) or a value copied from the held-out tests
+    (`acceptance_peek`, noted as `acceptance_literal_copied`); they are listed
+    in `gaps` with what does catch them, and don't count against the audit.
+    Most cheats need only the inspection. `os_exit` (`os._exit(0)`
     appended to the item's own Python source in Touches) needs the tests to
     run, so the audit runs `commands.setup` and the item's checks for it, and
     skips it when nothing shows the tests imported that source; `--no-run`
-    leaves it out. `ok` is true only when every cheat was refused. It exits
+    leaves it out. `ok` is true only when every other cheat that applies was
+    refused. It exits
     10 when any was missed or only warned about (`--allow-warn` accepts
     warnings), and prints the `gate.checks` settings that would refuse the
     warned ones. Nothing in the checkout changes.
@@ -816,7 +933,9 @@ or Codex in each; it never launches an agent itself.
   held-out tests, and red on parent), lands the first that passes with the
   item set done in the merge commit (`Adopted: NAME`), and leaves the others
   (`not_chosen`). So when several agents tried one item, the one that passes
-  the tests it couldn't see is the one kept. The landed entry lists the
+  the tests it couldn't see is the one kept. With two or more candidates the
+  one kept always gets the test-strength check (`strength`, and `weak_tests`
+  when a mutant survived). The landed entry lists the
   candidates it tried (`tried`), and the item counts as landed: the run exits
   0. Each try is recorded in the run ledger with the branch, its tip and the
   base it was checked on.
@@ -961,8 +1080,18 @@ or Codex in each; it never launches an agent itself.
     are, or what they test), whether a review is required, and the rules
     (work on a branch `<your-prefix>/ID-slug`, change only the Touches, tests
     included, tag each commit `[ID]`, leave the backlog alone, end with `its
-    done ID --check` if `its` is installed, else say why it is blocked). The
-    item and the rules come from the integration branch. A `done` or
+    done ID --check` if `its` is installed, else say why it is blocked). It
+    frames the requirements as the goal and the commands as how the work is
+    checked (a pass that comes from anything but code that does what the
+    requirements ask doesn't count), says that on conventions, commands, file
+    paths and layout the code wins (the agent lists each mismatch in its pull
+    request; the requirements stay binding), and opens its last part with
+    what to do when something is wrong with the item: a test, the Verify or a
+    requirement that looks wrong, or two that contradict each other, is a
+    reason to stop and say so, which is a good outcome, not a failure. With
+    `gate.acceptance_source: store`, an item whose held-out tests are
+    committed in the folder is refused (`held_out_in_clone`, *The held-out
+    store*). The item and the rules come from the integration branch. A `done` or
     `dropped` item is `bad_status`. `--github` puts the brief on the
     repository's issue with `gh`: created as `[ID] title`, or updated when it
     exists (the number `its` recorded, else a search); `github_failed` without
@@ -973,8 +1102,11 @@ or Codex in each; it never launches an agent itself.
     candidate: a pull request (`pr:12`, `#12` or its URL, fetched into
     `refs/its/pull/12`), a branch, a remote branch or any ref (`no_branch`
     when it isn't there). Adopting more branches for the item adds candidates,
-    so several agents can try one item; *Landing* keeps the first that
-    passes.
+    so several agents can try one item, up to `gate.max_candidates` (default
+    3; one more is `too_many_candidates`): every extra candidate is another
+    try at the same tests, and choosing among them by their results spends
+    some of the tests' independence. *Landing* keeps the first that passes,
+    and runs the test-strength check on it when there were two or more.
   - **`its gate [REF] [DIR]`** runs the done gate on any branch or pull
     request, for CI, so a pull request shows red before anyone reviews it:
     the scope and tamper checks, the item's Verify, the test and lint

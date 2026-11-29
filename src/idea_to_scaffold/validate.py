@@ -41,6 +41,15 @@ CHECKBOX_RE = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+")
 CONFLICT_RE = re.compile(r"^(<{7}|={7}|>{7})(\s|$)", re.MULTILINE)
 
 
+AGENTS_BUDGET = 4000  # characters of AGENTS.md prose; studies find long instruction files hurt (spec section 5)
+GENERATED_RE = re.compile(r"<!-- its:(\w+)\b.*?<!-- /its:\1 -->|<!--.*?-->|```.*?```", re.S)
+
+
+def agents_prose(text: str) -> int:
+    """How long AGENTS.md is without its generated blocks, comments and code fences: the part someone wrote."""
+    return len(GENERATED_RE.sub("", text).strip())
+
+
 @dataclass
 class Report:
     errors: list[str] = field(default_factory=list)
@@ -305,6 +314,12 @@ def validate(pkg: Package, *, check_links_current: bool = True) -> Report:
         for section in AGENTS_SECTIONS:
             if section.lower() not in headings:
                 r.errors.append(f"AGENTS.md: missing section '## {section}'")
+        size = agents_prose(agents.read_text(encoding="utf-8"))
+        if size > AGENTS_BUDGET:
+            r.warnings.append(f"AGENTS.md: {size:,} characters of prose outside the generated blocks, over the "
+                              f"{AGENTS_BUDGET:,} budget. Long instruction files cost agents more than they help: "
+                              "keep the rules an agent needs to work an item, and move the rest to the docs or "
+                              "playbooks")
 
     # Readiness
     needs_approval = pkg.ready_requires_approved

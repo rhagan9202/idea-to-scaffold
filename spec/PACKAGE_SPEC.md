@@ -128,6 +128,12 @@ integration_branch: "main"         # optional; where readiness is read from in p
 test_paths: ["tests/**"]           # optional; globs for test files the done gate protects (workflow spec section 17)
 gate:                              # optional; the done gate's settings (workflow spec section 17)
   acceptance_path: "tests/acceptance/"  # held-out tests (per item in <path>/<ID>/): hidden from agents, changes refused
+  acceptance_source: store         # store (default): a briefed item's held-out tests must be in refs/its/held-out; folder allows the committed folder
+  acceptance_run: in-tree          # in-tree (default) or black-box: held-out tests run from a folder outside the checked tree
+  acceptance_remote: "https://..." # optional; a repository the agents can't read that holds the held-out store
+  mutation: warn                   # off (the default) or warn: the test-strength check on the changed lines; `its scaffold` writes warn
+  mutation_timeout: 120            # seconds the test-strength check may take in all (default 120)
+  max_candidates: 3                # candidate branches `its adopt` takes for one item (default 3)
   require_review: false            # true: `its land` needs an approving `its review` of what it merges (workflow spec section 17)
   max_unreviewed: 3                # optional; `next` and `start` warn once this many finished items wait for the lead
   max_attempts: 2                  # tries an item gets before `its brief --retry` refuses (default 2)
@@ -211,14 +217,21 @@ ADR-0004)` rather than deleted; a struck-through ID is still a definition.
 
 ## 5. `AGENTS.md` contract
 
-`AGENTS.md` is the only file every agent is guaranteed to read. It must stay
-short (aim for under ~200 lines) and point to the planning docs rather than
-repeat them. Required sections, in order:
+`AGENTS.md` is the only file every agent is guaranteed to read, and it is read
+on every task, so it holds what an agent needs to work an item and nothing
+else. It points to the planning docs rather than repeating them, and the
+lead's workflow (parallel claims, landing, briefs, held-out tests) lives in
+`HANDOFF.md`. Its prose outside the generated blocks (the `its:` markers and
+code fences) has a budget of 4,000 characters; `its validate` warns past it,
+since a long instruction file costs an agent more than it helps. Required
+sections, in order:
 
 1. **Project** — one paragraph: what it is, who it is for.
 2. **Source of truth** — the planning docs, their reading order, and the rule
    that `approved` docs are binding; agents propose changes to them rather than
-   silently diverging.
+   silently diverging. The requirements and their IDs bind; on conventions,
+   commands, file paths and layout, the code wins: an agent follows the code
+   and lists each mismatch with the docs in its pull request.
 3. **Stack & commands** — setup, test, lint, run (from `package.yaml`). The
    command lines sit between `<!-- its:commands ... -->` and
    `<!-- /its:commands -->`, which `its link` rewrites from `package.yaml`
@@ -226,7 +239,9 @@ repeat them. Required sections, in order:
 4. **Repository layout** — where code, tests and docs live.
 5. **How to work** — take the next `todo` item from `07-backlog.md`, keep its
    status current, reference IDs in commits and PRs, run tests before finishing,
-   refresh cross-links after editing planning docs.
+   refresh cross-links after editing planning docs. A test or Verify that
+   contradicts a requirement is a reason to stop and say so (`its block`):
+   that is a good outcome, not a failure.
 6. **Conventions** — code style, naming, error handling, testing expectations.
 7. **Boundaries** — what agents must not do without asking (new dependencies,
    schema changes, changing approved docs, touching secrets).
@@ -322,7 +337,8 @@ A package is **valid** when:
 - Every relative link resolves to a file, and every `#anchor` to a heading.
 - Cross-links are current (`its link --check` would change nothing); this is a
   warning in `its validate` and a failure in `its link --check`.
-- `AGENTS.md` contains the eight required section headings.
+- `AGENTS.md` contains the eight required section headings. Its prose
+  over the 4,000-character budget (section 5) is a warning.
 
 A package is **ready to scaffold** when it is valid and `01-vision`,
 `02-features` and `03-requirements` are `approved` (in the lite profile, only

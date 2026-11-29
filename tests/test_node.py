@@ -40,6 +40,8 @@ def node_repo(plan: Path, tmp_path: Path) -> Path:
     text = text.replace('lint: "uv run ruff check ."', f"lint: {json.dumps(py('print(2)'))}")
     manifest.write_text(text)
     root = scaffold(plan, tmp_path / "out", git=True).path
+    scaffolded = root / "docs/planning/package.yaml"
+    scaffolded.write_text(scaffolded.read_text().replace("  mutation: warn\n", "  mutation: off\n"))
     (root / STORE).write_text(BROKEN)
     (root / TEST).write_text(STORE_TEST)
     git(root, "add", "-A")
