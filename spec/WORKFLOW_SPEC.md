@@ -378,6 +378,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `status_changed` | 1 | `done`: the item's status changed while its checks ran (a `block`, say), and that change is kept | `status`, `was` |
 | `test_changes` | 12 | `done`, `gate`: the done gate refused the branch's test changes (tests, test config, or how the item is verified); the lead waives them with `its waive <ID> --test-changes` | `findings`, `warnings` |
 | `too_many_candidates` | 1 | `adopt`: the item has `gate.max_candidates` candidate branches already | `candidates`, `max_candidates` |
+| `trust_record_unreadable` | 7 | `land`: the record of which integration-branch commits `its` trusts can't be read, or is gone for a branch `its` recorded before; a person looks, then `land --accept-base` writes it again | `integration_branch` |
 | `uncovered` | 1 | `validate --trace`: a Must acceptance criterion has no test that names it | `uncovered` |
 | `usage` | 2 | the command line is wrong |  |
 | `use_done` | 1 | `set-status`: an item becomes done only through `its done` or `its land`, which run the gate |  |
@@ -1071,6 +1072,15 @@ or Codex in each; it never launches an agent itself.
     says which case applied. `its status` warns (`main_moved`). A commit the
     lead made by hand counts as untrusted until it is pushed or accepted:
     nothing in git tells it apart from an agent's.
+  - **The record fails closed** (phase 19). A `trust.json` that is there but
+    can't be read, or that has nothing for a branch `its` marked as recorded
+    before (`refs/its/trusted/<branch>`, outside the state folder), is not
+    first use: `its land` refuses (`trust_record_unreadable`, exit 7) and
+    `its status` warns, until a person looks and runs `its land
+    --accept-base`, which writes the record again. A land whose record of the
+    new tip can't be written says so (`trust_not_recorded` in the landed
+    item's `warnings`). The marker is a ref, which a worktree can delete too;
+    the sandbox below is what keeps both out of an agent's reach.
   - **What this doesn't cover.** `its land` runs the branch's code as the
     lead: `commands.setup`, the checks and the code under test. The
     allow-listed environment keeps tokens in the lead's shell away from that

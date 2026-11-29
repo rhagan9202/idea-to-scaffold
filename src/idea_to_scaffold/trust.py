@@ -15,7 +15,11 @@ A commit on the integration branch is trusted when either:
   not recorded, so it can't vouch for that work.
 
 The record lives in the per-user state folder (`locking.state_dir`), which the agent's sandbox can't write. With no
-record yet, the branch's tip is trusted as it is (trust on first use).
+record yet, the branch's tip is trusted as it is (trust on first use). The record fails closed (the round 6 review's
+T2b): a record that is there but can't be read (code that land ran turned it into a folder) is `RecordUnreadable`,
+and so is a missing record for a branch `its` has recorded before, which it marks outside the state folder with a
+ref, `refs/its/trusted/<branch>`. Land refuses (`trust_record_unreadable`) and status warns, instead of trusting the
+branch's tip as if it were the first use. A record that can't be written after a land is reported, not skipped.
 
 `its land` refuses (`base_untrusted`) while the integration branch has a commit that is neither, and lists them;
 after a person has looked, `--accept-base` trusts them. `its status` warns (`main_moved`). A commit the lead made by
@@ -55,6 +59,11 @@ GUARDED = re.compile(RUNS.pattern[:-2] + r"|remote\..+\.(url|pushurl)|url\..+\.(
 ATTRIBUTES = "info/attributes"
 LIMIT = 200  # tips kept per branch, newest last
 LIST_LIMIT = 20
+MARKER = "refs/its/trusted/"  # + the branch: the newest tip recorded, kept outside the state folder
+
+
+class RecordUnreadable(Exception):
+    """The trust record is there but can't be read, or is gone though `its` recorded the branch before."""
 REMOTE_TIMEOUT = 30  # seconds to wait for `git ls-remote`
 
 
@@ -63,20 +72,35 @@ def _file(cwd: Path) -> Path | None:
     return folder / FILE if folder else None
 
 
-def _load(path: Path | None) -> dict[str, list[str]]:
-    if path is None:
+def _load(path: Path | None, *, strict: bool = False) -> dict[str, list[str]]:
+    """The record, {} when there is none. `strict` raises RecordUnreadable for one that is there but isn't a readable
+    JSON object."""
+    if path is None or not (path.exists() or path.is_symlink()):
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise RecordUnreadable(f"{path} can't be read ({exc.__class__.__name__}: {exc})") from exc
         return {}
     if not isinstance(data, dict):
+        if strict:
+            raise RecordUnreadable(f"{path} isn't a JSON object")
         return {}
     return {str(k): [str(t) for t in v if isinstance(t, str)] for k, v in data.items() if isinstance(v, list)}
 
 
-def tips(cwd: Path, branch: str) -> list[str]:
-    return _load(_file(cwd)).get(branch, [])
+def tips(cwd: Path, branch: str, *, strict: bool = False) -> list[str]:
+    """The recorded tips of `branch`. `strict` fails closed: RecordUnreadable when the record can't be read, or has
+    nothing for a branch `its` marked as recorded before."""
+    path = _file(cwd)
+    known = _load(path, strict=strict).get(branch, [])
+    if strict and not known and not branch.endswith(WAIVERS):
+        marker = gitx.out(cwd, "rev-parse", "--verify", "--quiet", MARKER + branch, check=False).strip()
+        if marker:
+            raise RecordUnreadable(f"its recorded {branch} as trusted before ({MARKER}{branch} is {marker[:12]}), "
+                                   f"but {path or 'the state folder'} has no record of it now")
+    return known
 
 
 def _commit(cwd: Path, ref: str) -> str | None:
@@ -89,8 +113,8 @@ def untrusted(cwd: Path, branch: str, ref: str = "HEAD", remote: str | None = No
     last line saying how many more). None when nothing is recorded for `branch` yet: the caller trusts it on first
     use. When some commit isn't behind a recorded tip and there is a `remote`, the remote is asked for its copy of
     the branch; `report["remote"]` then says what it answered: the commit, or None when it couldn't be reached or
-    has no such branch."""
-    known = tips(cwd, branch)
+    has no such branch. Raises RecordUnreadable when the record can't vouch for anything (`tips`, strict)."""
+    known = tips(cwd, branch, strict=True)
     if not known:
         return None
     lines = _not_behind(cwd, ref, known)
@@ -151,10 +175,16 @@ def record(cwd: Path, branch: str, ref: str = "HEAD", *, after: str | None = Non
     if path is None or commit is None:
         return False
     if after is not None:
-        left = untrusted(cwd, branch, after, remote)
+        try:
+            left = untrusted(cwd, branch, after, remote)
+        except (RecordUnreadable, gitx.GitError):
+            return False
         if left:  # None (nothing recorded yet) is first use: trusted
             return False
-    return _update(cwd, branch, commit)
+    if not _update(cwd, branch, commit):
+        return False
+    gitx.run(cwd, "update-ref", MARKER + branch, commit)
+    return True
 
 
 def _update(cwd: Path, key: str, commit: str) -> bool:

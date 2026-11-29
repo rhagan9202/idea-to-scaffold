@@ -194,6 +194,9 @@ ERRORS: dict[str, Code] = {
                                 (EXIT_NOT_LANDED,), ("keys",)),
     "too_many_candidates": Code("`adopt`: the item has `gate.max_candidates` candidate branches already",
                                 fields=("candidates", "max_candidates")),
+    "trust_record_unreadable": Code("`land`: the record of which integration-branch commits `its` trusts can't be "
+                                    "read, or is gone for a branch `its` recorded before; a person looks, then "
+                                    "`land --accept-base` writes it again", (EXIT_NOT_LANDED,), ("integration_branch",)),
     "usage": Code("the command line is wrong", (EXIT_USAGE,)),
     "use_done": Code("`set-status`: an item becomes done only through `its done` or `its land`, which run the gate"),
     "use_waive": Code("an `--allow-*` flag, which is gone: the lead waives with `its waive`", fields=("flag",)),

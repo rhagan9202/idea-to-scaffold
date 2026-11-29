@@ -148,6 +148,12 @@ def status_payload(pkg: Package, base: str | None = None) -> dict:
             left = trust.untrusted(pkg.root, name, name, remote_of(pkg)) if cl.ref_exists(pkg.root, name) else None
         except gitx.GitError:
             left = None
+        except trust.RecordUnreadable as exc:
+            left = None
+            out["warnings"].append({
+                "kind": "trust_record_unreadable",
+                "message": f"its can't tell which of {name}'s commits it trusts ({exc}); its land refuses until you "
+                           "look at it and run its land --accept-base"})
         if left:
             out["warnings"].append({
                 "kind": "main_moved", "commits": left,

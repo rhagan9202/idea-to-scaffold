@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 from pathlib import Path
+
+import pytest
+
+from idea_to_scaffold import locking
 
 from .test_landing import git_identity, remote, repo  # noqa: F401 - fixtures
 from .test_loop import NEEDS, finish, manifest, stored
 from .test_parallel import git, run_json
-from .test_results import BROKEN, STORE, real  # noqa: F401
+from .test_results import BROKEN, HONEST, STORE, real  # noqa: F401
 
 
 def test_an_items_own_stored_held_out_failure_is_the_items_not_mains(repo: Path, capsys):  # noqa: F811
@@ -92,3 +98,38 @@ def test_output_a_test_writes_is_not_a_tree_change(tmp_path: Path):
     assert pipeline.tree_changes(tmp_path, before, "tests/acceptance/") == ["src/a.py", "src/b.py"]
     pipeline.restore(tmp_path, ["src/a.py", "src/b.py"])
     assert (tmp_path / "src/a.py").read_text() == "x = 1\n" and not (tmp_path / "src/b.py").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the planted code matches a POSIX path")
+def test_a_trust_record_code_under_test_broke_fails_closed(real: Path, repo: Path, remote: Path, capsys):  # noqa: F811
+    """Round 6 T2b: code land ran turned trust.json into a folder; trust writes were best effort, so the record was
+    lost quietly, and a main the agent then moved read as `first_use`."""
+    git(repo, "push", "-q", "origin", "main")
+    assert run_json(capsys, "land", "--dir", str(repo))[0] == 3  # nothing ready, but main is recorded as trusted
+    trust_file = locking.state_dir(repo) / "trust.json"
+    assert json.loads(trust_file.read_text())["main"]
+    (real / STORE).write_text("import pathlib\n"
+                              f"_t = pathlib.Path({str(trust_file)!r})\n"
+                              "if '/its-' in __file__ and _t.is_file():\n"
+                              "    _t.unlink()\n    _t.mkdir()\n\n\n" + HONEST)
+    git(real, "merge", "-q", "--no-edit", "main")
+    assert run_json(capsys, "done", "T-2.1", str(real))[0] == 0
+    git(real, "add", "-A")
+    git(real, "commit", "-qm", "add [T-2.1]")
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code == 0 and trust_file.is_dir(), out
+    assert any(w["kind"] == "trust_not_recorded" for w in out["landed"][0]["warnings"]), out
+    wt = real.parent / "agent-main"  # the agent moves main: a test deleted straight on main
+    git(real, "worktree", "add", "-q", "--detach", str(wt), "main")
+    (wt / "tests/test_smoke.py").unlink()
+    git(wt, "add", "-A")
+    git(wt, "commit", "-qm", "drop a test")
+    git(real, "update-ref", "refs/heads/main", git(wt, "rev-parse", "HEAD"))
+    git(repo, "reset", "-q", "--hard")
+    code, out = run_json(capsys, "status", str(repo))
+    assert any(w["kind"] == "trust_record_unreadable" for w in out["warnings"]), out
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code == 7 and out["error"]["code"] == "trust_record_unreadable", out
+    trust_file.rmdir()  # deleting the record doesn't help: its marked main as recorded
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code == 7 and out["error"]["code"] == "trust_record_unreadable", out
