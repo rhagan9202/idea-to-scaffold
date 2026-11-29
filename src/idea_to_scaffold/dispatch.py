@@ -152,6 +152,14 @@ def adopt(pkg: Package, ref: str, ident: str, *, push: bool | None = None, fetch
                             details={"id": ident, "remote": remote, "claim": theirs}) from exc
         except cl.GitError as exc:
             push_error = str(exc)
+    warnings = []
+    policy = gate.Policy.of(gate.manifest_at(pkg, v.base) or {}, v.base)
+    if policy.acceptance_source == "store" and "folder" in held_out_where(pkg, ident, policy, v.base):
+        folder = f"{_prefix(pkg)}{policy.acceptance}{ident}/"
+        warnings.append({"kind": "held_out_in_clone", "folder": folder,
+                         "message": f"{ident}'s held-out tests are committed in {folder}, so {cand['name']}'s agent "
+                                    "had them in its checkout: land still runs them, but a pass shows less. Move "
+                                    f"them to the held-out store (its heldout move {ident}) before the next item"})
     run = ledger.new_run(pkg, ident) if created else ledger.run_of(pkg, ident)
     ledger.record(pkg, ident, "adopt", "claimed" if created else "candidate_added", branch=cand["name"],
                   agent=cand["agent"], pr=cand.get("pr"), run=run)
@@ -159,7 +167,7 @@ def adopt(pkg: Package, ref: str, ident: str, *, push: bool | None = None, fetch
     return {
         "schema": SCHEMA, "ok": True, "id": ident, "title": item.title, "claim": claim_dict, "created": created,
         "candidate": cand, "added": added, "candidates": candidates, "pushed": pushed, "push_error": push_error,
-        "remote": remote if pushed else None, "overlaps": overlaps, "run": run,
+        "remote": remote if pushed else None, "overlaps": overlaps, "run": run, "warnings": warnings,
         "commands": {"land": f"its land {ident}", "review": f"its review {ident} --branch {cand['name']}",
                      "release": f"its release {ident}" + (" --remote" if pushed else "")},
     }
@@ -185,7 +193,14 @@ def brief(pkg: Package, ident: str, *, retry: bool = False, github: bool = False
     policy = gate.Policy.of((gate.manifest_at(pkg, ref) if ref else pkg.manifest) or {}, ref or "working tree")
     again = _retry(pkg, ident, policy) if retry else None
     checks = [{"name": c.name, "command": c.command} for c in checks_for(pkg, item, item.verify_command, policy.commands)]
-    held = bool(ref) and ident in heldout.item_folders(pkg.root, _prefix(pkg) + policy.acceptance, ref)
+    held = held_out_where(pkg, ident, policy, ref)
+    if "folder" in held and policy.acceptance_source == "store":
+        folder = f"{_prefix(pkg)}{policy.acceptance}{ident}/"
+        raise WorkError("held_out_in_clone", f"{ident}'s held-out tests are committed in {folder} on {ref}, so an "
+                        "agent that clones the repository has them in its checkout. Move them to the held-out store, "
+                        f"which a clone doesn't fetch (its heldout move {ident}), or set gate.acceptance_source: "
+                        "folder in package.yaml to brief items with them in the repository",
+                        details={"id": ident, "folder": folder})
     review_needed = needs_review(gate.Inspection(base=ref, head=None, policy=policy, planned=item))
     rules = _rules(item, policy, checks, held, review_needed)
     if again:
@@ -197,10 +212,20 @@ def brief(pkg: Package, ident: str, *, retry: bool = False, github: bool = False
     ledger.record(pkg, ident, "brief", "retry" if again else "written", attempt=again["attempt"] if again else None,
                   issue=issue["number"] if issue else None)
     return {"schema": SCHEMA, "ok": True, "id": ident, "title": item.title, "source": v.source, "brief": text,
-            "retry": again, "checks": checks, "held_out": held, "review_required": review_needed, "issue": issue,
+            "retry": again, "checks": checks, "held_out": bool(held), "held_out_in": held,
+            "review_required": review_needed, "issue": issue,
             "commands": {"claude": f"its brief {ident}{' --retry' if again else ''} | claude -p",
                          "codex": f"its brief {ident}{' --retry' if again else ''} | codex exec -",
                          "adopt": f"its adopt <branch or pr:N> {ident}", "gate": f"its gate <branch> --id {ident}"}}
+
+
+def held_out_where(pkg: Package, ident: str, policy: gate.Policy, ref: str | None) -> list[str]:
+    """Where `ident`'s held-out tests are: `folder` (committed in the acceptance folder at `ref`, so a clone has
+    them), `store` (in the held-out store, which a clone doesn't fetch), both or neither."""
+    if not ref or not cl.in_git(pkg.root):
+        return []
+    where = ["folder"] if ident in heldout.item_folders(pkg.root, _prefix(pkg) + policy.acceptance, ref) else []
+    return where + (["store"] if ident in heldout.store_items(heldout.store_files(pkg.root)) else [])
 
 
 def _prefix(pkg: Package) -> str:
@@ -231,7 +256,7 @@ def _retry(pkg: Package, ident: str, policy: gate.Policy) -> dict:
             "errors": [e for e in last.get("errors") or [] if acceptance.strip("/") not in e]}
 
 
-def _rules(item, policy: gate.Policy, checks: list[dict], held: bool, review: bool) -> list[str]:
+def _rules(item, policy: gate.Policy, checks: list[dict], held: list[str], review: bool) -> list[str]:
     touches = ", ".join(f"`{t}`" for t in item.touches)
     rules = [f"Change only the files the item touches, tests included: {touches}. A change anywhere else is "
              "refused." if touches else
@@ -249,10 +274,15 @@ def _rules(item, policy: gate.Policy, checks: list[dict], held: bool, review: bo
                       ": the gate flags it for the lead."))
     if checks:
         rules.append("These commands must pass: " + "; ".join(f"{c['name']} `{c['command']}`" for c in checks) + ".")
-    if held:
-        rules.append("Held-out acceptance tests check this item's requirements when the branch lands. Work from "
-                     "the requirements above, not from those tests: don't look for them, run them or change them "
-                     "(the gate refuses a branch that changes them).")
+    if "folder" in held:
+        folder = policy.acceptance.rstrip("/")
+        rules.append(f"Held-out acceptance tests for this item are in `{folder}/{item.id}/` in your checkout. They "
+                     f"are the lead's check of your work: don't read, run or change anything in `{folder}/`. Work "
+                     "from the requirements above. The gate refuses a branch that changes them, and flags new code "
+                     "that holds the values they expect.")
+    elif held:
+        rules.append("Held-out acceptance tests, kept outside the repository, check this item's requirements when "
+                     "the branch lands. You can't see them and don't need to: work from the requirements above.")
     if review:
         rules.append("A reviewer checks the change against the requirements before it lands.")
     return rules

@@ -558,6 +558,8 @@ def adopt(out: Outcome, args: Namespace) -> None:
         print(f"candidates, tried in this order: {', '.join(c['name'] for c in p['candidates'])}")
     for other in p["overlaps"]:
         print(f"note: {p['id']} may change the same files as {other}, which is running")
+    for w in p.get("warnings") or []:
+        print(f"warning: {w['kind']}: {w['message']}", file=sys.stderr)
     print(f"next: {p['commands']['land']}  (runs the done gate and the held-out tests on each candidate)")
 
 
@@ -587,6 +589,48 @@ def gate(out: Outcome, args: Namespace) -> None:
             print(check["output"])
     for w in p["warnings"]:
         print(f"  warning: {w['kind']}: {w['message']}")
+    held = p.get("held_out")
+    if held and held.get("runs"):
+        how = " outside the tree (black-box)" if held.get("black_box") else ""
+        print(f"  held-out tests run{how}: {', '.join(held['included']) or 'the shared ones only'}")
+    elif p["id"] and any(c["name"] in ("test", "acceptance") for c in p["checks"]):
+        print("  no held-out tests ran: neither the acceptance folder nor the held-out store here (refs/its/held-out, "
+              "which CI fetches before its gate) has any for the items done on the merge")
+
+
+def heldout(out: Outcome, args: Namespace) -> None:
+    p = out.payload
+    if args.action == "list":
+        if not p["items"] and not p["shared"]:
+            print(f"no held-out tests: neither {p['folder']} nor the store ({p['ref']}) has any")
+        for item in p["items"]:
+            where = " and ".join("the store" if w == "store" else p["folder"] for w in item["where"])
+            print(f"{item['id']}: in {where}" + (f" ({item['files']} file(s) in the store)" if item["files"] else ""))
+        if p["shared"]:
+            print(f"shared, in the store: {', '.join(p['shared'])}")
+        if p["source"] == "store" and any("folder" in i["where"] for i in p["items"]):
+            print("note: its brief refuses items whose held-out tests are in the folder, which a clone has; "
+                  "its heldout move <ID> moves them to the store")
+        return
+    if args.action == "add":
+        what = p["id"] or "every item's tests (shared)"
+        print(f"stored for {what}: {', '.join(p['stored'])}" + ("" if p["changed"] else " (no change)"))
+        for path in p["tracked"]:
+            print(f"warning: {path} is committed, so a clone has it too; its heldout move takes a folder off the "
+                  "branch", file=sys.stderr)
+        if p["excluded"]:
+            print(f"kept on disk for you to edit, and excluded from git: {', '.join(p['excluded'])}")
+    elif args.action == "rm":
+        print(f"removed from the store: {', '.join(p['removed'])}")
+    else:
+        print(f"moved {p['id']}'s held-out tests to the store ({len(p['moved'])} file(s)), and took them off the "
+              f"integration branch in {p['branch_commit'][:10]}")
+        print(f"note: they are still in the branch's history ({p['history']}), where a clone can find them; "
+              "change them in the store before the item is briefed if that matters")
+    if p["pushed"]:
+        print(f"pushed the store to {p['pushed']}")
+    elif p["push_error"]:
+        print(f"warning: the store wasn't pushed: {p['push_error']}", file=sys.stderr)
 
 
 def land(out: Outcome, args: Namespace) -> None:

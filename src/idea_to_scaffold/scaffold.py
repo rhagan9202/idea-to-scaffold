@@ -110,6 +110,7 @@ def _variables(pkg: Package, warnings: list[str] | None = None) -> dict[str, str
         "cmd_run": cmds.get("run", ""),
         "its_source": its_source(pkg, warnings),
         "node_tests": node_test_files(pkg.get("gate.acceptance_path") or DEFAULT_ACCEPTANCE),
+        "acceptance": str(pkg.get("gate.acceptance_path") or DEFAULT_ACCEPTANCE).strip().strip("/"),
     }
 
 

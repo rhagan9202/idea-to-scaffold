@@ -54,4 +54,15 @@ jobs:
         with:
           python-version: "${runtime}"
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+      # The held-out tests a clone doesn't have (its heldout), fetched with a token this step alone gets, so the code
+      # the gate runs never has it. Kept in another repository: set the ITS_HELD_OUT_REPO variable (owner/name) and
+      # an ITS_HELD_OUT_TOKEN secret that can read it.
+      - name: Fetch the held-out tests
+        env:
+          REPO: ${{ vars.ITS_HELD_OUT_REPO || github.repository }}
+          TOKEN: ${{ secrets.ITS_HELD_OUT_TOKEN || github.token }}
+        run: >-
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          fetch --no-tags "https://github.com/$REPO.git" "+refs/its/held-out:refs/its/held-out"
+          || echo "no held-out store in $REPO"
       - run: uvx --from "${its_source}" its gate HEAD . --require-item

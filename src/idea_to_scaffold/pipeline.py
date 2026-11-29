@@ -23,13 +23,14 @@ and the merge land and gate test.
 from __future__ import annotations
 
 import contextlib
+import re
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout
+from . import gate, gitx, heldout, tamper
 from .backlog import BacklogItem
 from .checks import RESULT_KINDS, Check, checks_for, result_findings, run_check
 from .gating import changed_tests, red_on_parent
@@ -39,7 +40,7 @@ from .mirror import BACKLOG_JSON
 from .package import Package
 from .view import shown
 
-IDENTITY = ("-c", "user.name=its", "-c", "user.email=its@localhost")  # for commits only `its` reads
+IDENTITY = gitx.IDENTITY  # for commits only `its` reads
 # Ignored files that are never the work: caches and installed packages, by folder, and compiled Python.
 CACHE_DIRS = frozenset({"__pycache__", "node_modules", "venv", "env", "site-packages", "dist-packages", "htmlcov",
                         "coverage", "dist", "build", "target"})
@@ -74,6 +75,19 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
     a check run in place (`its done` on a checkout that has the folder): the held-out folders pytest skips.
     `keep_going` runs every check after one fails (`its done`, so the agent sees all of them); land and gate stop at
     the first. `red` runs red on parent once the checks pass."""
+    box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
+        acceptance and tree is not None and inspection.policy.acceptance_run == "black-box") else None
+    try:
+        return _run_checks(pkg, ident, inspection, item, here, tree=tree, acceptance=acceptance, done=done,
+                           ignore=ignore, keep_going=keep_going, red=red, on_check=on_check, box=box)
+    finally:
+        if box is not None:
+            shutil.rmtree(box, ignore_errors=True)
+
+
+def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: BacklogItem, here: Path, *,
+                tree: Path | None, acceptance: bool, done: set[str] | None, ignore: list[str] | tuple[str, ...],
+                keep_going: bool, red: bool, on_check: Callable[[Check], None] | None, box: Path | None) -> dict:
     policy = inspection.policy
     prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     folder = prefix + policy.acceptance
@@ -81,11 +95,15 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
     held = None
     if tree is not None:
         try:
-            held = heldout.show_for(tree, folder, done or set()) if acceptance else heldout.hide(tree, folder)
+            held = (heldout.view(tree, folder, done or set(), black_box=box) if acceptance
+                    else heldout.hide(tree, folder))
         except gitx.GitError as exc:
             return verdict("git_error", str(exc))
         if acceptance and (held is None or not held["runs"]):  # no held-out test of an item done there
             plan = [c for c in plan if c.name != "acceptance"]
+        if acceptance and held and held["runs"]:
+            for finding in copied_literals(pkg, inspection, box or tree / folder, ident):
+                inspection.add(finding)
         setup = policy.commands.get("setup")
         if setup and setup.strip() != "true" and plan:  # a fresh worktree has no installed dependencies yet
             prepared = run_check(Check("setup", setup), here, policy.run)
@@ -95,7 +113,10 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
     for check in plan:
         if on_check:
             on_check(check)
-        checks.append(run_check(check, here, policy.run, ignore=list(ignore)))
+        black_box = box if check.name == "acceptance" else None
+        checks.append(run_check(check, here, policy.run, ignore=list(ignore), black_box=black_box))
+        if black_box is not None:
+            _as_in_tree(checks[-1], black_box, folder)
         if not checks[-1]["passed"] and not keep_going:
             break
     failed = [c for c in checks if not c["passed"]]
@@ -115,6 +136,103 @@ def run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Back
         return verdict(gate.refusal(refused), refused[0]["message"], findings=refused, checks=checks, held_out=held,
                        red_on_parent=parent)
     return verdict(None, f"{ident} passes the done gate", checks=checks, held_out=held, red_on_parent=parent)
+
+
+LITERAL_MIN = 5  # a string literal this long, or a number this many digits long, is worth looking for
+NUMBER_RE = re.compile(r"(?<![\w.])(\d{3,}(?:\.\d+)?)(?![\w.])")
+
+
+def held_literals(text: str) -> set[str]:
+    """The string literals (at least LITERAL_MIN long) and numbers (three digits or more) in a test's source. A
+    plain scan, quote to matching quote, so it reads Python and JavaScript alike."""
+    found: set[str] = set()
+    rest: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "'\"`":
+            j = i + 1
+            while j < n and text[j] != ch and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            value = text[i + 1:j]
+            if len(value) >= LITERAL_MIN and value.strip():
+                found.add(value)
+            i = j + 1
+            continue
+        if ch == "#" or text.startswith("//", i):  # a comment, to the end of the line
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+            continue
+        rest.append(ch)
+        i += 1
+    found |= set(NUMBER_RE.findall("".join(rest)))
+    return found
+
+
+def copied_literals(pkg: Package, inspection: gate.Inspection, held: Path, ident: str) -> list[dict]:
+    """acceptance_literal_copied (warn): values the item's held-out tests hold (in `held`, the acceptance folder they
+    were set up in), that no file the branch's author could see on the integration branch holds, and that the
+    branch's new code does. An agent that read the held-out tests can pass them by copying what they expect. The
+    finding names the files, never the values: `its gate` prints it in CI, where the agent can read it."""
+    if not inspection.merge_base:
+        return []
+    texts = [f.read_text(encoding="utf-8", errors="replace") for f in sorted((held / ident).rglob("*"))
+             if f.is_file() and f.stat().st_size < 200_000]
+    wanted = set().union(*map(held_literals, texts)) if texts else set()
+    if not wanted:
+        return []
+    globs = inspection.policy.test_paths or []
+    code = [c for c in inspection.changes if c.status != "D" and tamper.is_code(c.path)
+            and not gate.is_test_path(pkg, c.path, globs)]
+    if not code:
+        return []
+    added: dict[str, str] = {}
+    for change in code:  # the lines the branch added to each file
+        before = set((gate._before(pkg, inspection.merge_base, change) or "").splitlines())
+        after = gate.after_content(pkg, inspection.head, change) or ""
+        added[change.path] = "\n".join(ln for ln in after.splitlines() if ln not in before)
+    hits: dict[str, int] = {}
+    prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
+    for value in wanted:
+        where = [f for f, text in added.items() if value in text]
+        if not where:
+            continue
+        seen = gitx.run(pkg.root, "grep", "-q", "-F", "-e", value, inspection.merge_base, "--", ":(top)",
+                        f":(top,exclude){prefix}{inspection.policy.acceptance}")
+        if seen.returncode == 0:  # the docs or the code already had it: the author could have got it there
+            continue
+        for f in where:
+            hits[f] = hits.get(f, 0) + 1
+    if not hits:
+        return []
+    files = sorted(hits)
+    count = sum(hits.values())
+    return [{"kind": "acceptance_literal_copied", "files": files, "count": count,
+             "message": f"new code in {', '.join(files)} holds {count} value(s) that only {ident}'s held-out tests "
+                        "have, and no file on the integration branch: an agent that read the held-out tests can pass "
+                        "them by copying what they expect, so check where the values came from"}]
+
+
+def _as_in_tree(check: dict, box: Path, folder: str) -> None:
+    """Name a black-box run's tests as if they were in the acceptance folder (`tests/acceptance/T-2.1/...`), as an
+    in-tree run names them, so whose held-out tests failed reads the same either way."""
+    results = check.get("results")
+    if not isinstance(results, dict):
+        return
+    base = box.as_posix().rstrip("/") + "/"
+
+    def named(name: str) -> str:
+        name = name[len(base):] if name.startswith(base) else name
+        return name if not name or name.startswith(folder) else folder + name
+
+    for key in ("failed_tests", "files"):
+        if isinstance(results.get(key), list):
+            results[key] = [named(n) for n in results[key]]
+    for key, fields in (("failure_messages", ("test",)), ("skipped_tests", ("id", "file"))):
+        for entry in results.get(key) or []:
+            for name in fields:
+                if isinstance(entry, dict) and isinstance(entry.get(name), str):
+                    entry[name] = named(entry[name])
 
 
 # --- trees to check -------------------------------------------------------------------------------------------

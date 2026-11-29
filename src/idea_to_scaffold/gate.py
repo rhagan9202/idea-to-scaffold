@@ -44,7 +44,7 @@ from pathlib import Path
 import yaml
 
 from . import claims as cl
-from . import deps, gitx, tamper
+from . import deps, gitx, heldout, tamper
 from .backlog import BACKLOG, BRANCH_FIELDS, BacklogItem, check_proposal, parse_backlog
 from .checks import Settings
 from .ids import META_FILES, line_fields
@@ -89,7 +89,8 @@ RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_r
 # fail on the parent only because they can't import there, which shows nothing either way; `stale_base`: `its gate`
 # checked a merge with base commits the branch doesn't have; `expected_changed`: an existing test expects a
 # different value, which is right only if the requirement changed, so a reviewer should look.
-NOTES = frozenset({"ignored_files", "red_by_import_only", "stale_base", "expected_changed"})
+NOTES = frozenset({"ignored_files", "red_by_import_only", "stale_base", "expected_changed",
+                   "acceptance_literal_copied"})
 DEFAULT_ACCEPTANCE = "tests/acceptance/"
 
 DEFAULT_TEST_PATHS = re.compile(
@@ -135,6 +136,9 @@ class Policy:
     max_unreviewed: int | None = None  # gate.max_unreviewed: next and start warn when this many wait for the lead
     max_attempts: int = 2  # gate.max_attempts: how many tries an item gets before its brief --retry stops
     stale_days: int = 3  # gate.stale_days: a claim with no commit for this long shows as stale in its status
+    acceptance_source: str = "store"  # gate.acceptance_source: where a briefed item's held-out tests must be
+    acceptance_run: str = "in-tree"  # gate.acceptance_run: black-box runs them outside the tree
+    acceptance_remote: str | None = None  # gate.acceptance_remote: the remote or URL the held-out store is on
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -152,9 +156,15 @@ class Policy:
                     modes[str(kind)] = str(mode)
         acceptance = gate.get("acceptance_path")
         acceptance = str(acceptance).strip().strip("/") + "/" if acceptance else DEFAULT_ACCEPTANCE
+        where = str(gate.get("acceptance_source") or "store")
+        how = str(gate.get("acceptance_run") or "in-tree")
+        remote = gate.get("acceptance_remote")
         return cls(cmds, globs, source, modes, acceptance, Settings.of(gate), gate.get("require_review") is True,
                    max_unreviewed=_count(gate.get("max_unreviewed")), max_attempts=_count(gate.get("max_attempts")) or 2,
-                   stale_days=_count(gate.get("stale_days")) or 3)
+                   stale_days=_count(gate.get("stale_days")) or 3,
+                   acceptance_source=where if where in heldout.SOURCES else "store",
+                   acceptance_run=how if how in heldout.RUNS else "in-tree",
+                   acceptance_remote=str(remote).strip() if isinstance(remote, str) and remote.strip() else None)
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")

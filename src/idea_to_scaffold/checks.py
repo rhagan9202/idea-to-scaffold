@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -137,22 +138,46 @@ def check_env(base: dict[str, str] | None = None, extra: tuple[str, ...] | list[
     return out
 
 
-def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, ignore: list[str] = ()) -> dict:
+BLACK_BOX_TOKEN = "{held_out}"  # in commands.acceptance: where the held-out tests are, in black-box mode
+
+
+def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, ignore: list[str] = (),
+              black_box: Path | None = None) -> dict:
     """Run one check in `cwd`, with the allow-listed environment and the time limit from `settings`. When the
     command runs a test runner `its` knows (`stacks.py`), the result also carries `results`, the summary of the
     JUnit report it wrote (`{"report": False}` when it wrote none), and the runner skips the `ignore` paths (held-out
     tests of items that aren't done: `heldout.py`) if it can. A check that runs out of time has `timed_out: True`
-    and fails."""
+    and fails.
+
+    `black_box` is the folder outside the tree that the held-out tests were copied to (`gate.acceptance_run:
+    black-box`): `{held_out}` in the command names it (it is added at the end when the command doesn't say where),
+    `ITS_TREE` names the tree, and pytest runs with a config of the folder's own, no conftest.py above it, no
+    cache and no plugins it would load from installed packages, so nothing in the branch is around the tests but
+    the code they test (importable from the tree's `src/`, or the tree itself)."""
     settings = settings or Settings()
     env = check_env(extra=settings.env)
     folder = report = None
-    runner = runner_for(check.command, cwd)
+    command = check.command
+    if black_box is not None:
+        where = shlex.quote(black_box.as_posix())
+        command = command.replace(BLACK_BOX_TOKEN, where) if BLACK_BOX_TOKEN in command else f"{command} {where}"
+        env["ITS_TREE"] = str(cwd)
+        source = cwd / "src"
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (str(source if source.is_dir() else cwd),
+                                                        env.get("PYTHONPATH", "")) if p)
+    runner = runner_for(command, cwd)
     if runner is not None:
         folder = Path(tempfile.mkdtemp(prefix="its-report-"))
         report = folder / "junit.xml"
         runner.prepare(env, report, list(ignore))
+        if black_box is not None and runner is PYTEST:
+            ini = black_box / "pytest.ini"
+            if not ini.is_file():
+                ini.write_text("[pytest]\n", encoding="utf-8")
+            env["PYTEST_ADDOPTS"] += (f" -c {shlex.quote(ini.as_posix())} --confcutdir={where} -p no:cacheprovider")
+            env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     try:
-        code, output, timed_out = run_command(check.command, cwd, env, settings.timeout)
+        code, output, timed_out = run_command(command, cwd, env, settings.timeout)
         result = {
             "name": check.name,
             "command": check.command,

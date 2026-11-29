@@ -339,6 +339,46 @@ def held_out(repo: Path, files: dict[str, str]) -> None:  # noqa: F811
     git(repo, "commit", "-qm", "held-out tests")
 
 
+ACCEPTANCE = (subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                       "tests/acceptance"]) if os.name == "nt" else
+              f"'{sys.executable}' -m pytest -q -p no:cacheprovider tests/acceptance")
+
+
+def manifest(repo: Path, **gate: str) -> None:  # noqa: F811
+    """Set commands.acceptance and `gate` settings on main."""
+    path = repo / "docs/planning/package.yaml"
+    text = path.read_text()
+    lines = [ln for ln in text.splitlines() if not ln.startswith("  acceptance: ")]
+    text = "\n".join(lines) + "\n"
+    command = gate.pop("acceptance", ACCEPTANCE)
+    text = text.replace("commands:\n", f"commands:\n  acceptance: {json.dumps(command)}\n", 1)
+    if gate:
+        text += "gate:\n" + "".join(f"  {k}: {json.dumps(v)}\n" for k, v in gate.items())
+    path.write_text(text)
+    git(repo, "commit", "-qam", "acceptance settings")
+
+
+def stored(repo: Path, capsys, files: dict[str, str], *flags: str) -> dict:  # noqa: F811
+    """The lead writes held-out tests on disk and stores them: one `its heldout add` per item. Sets the acceptance
+    command first, if main has none that runs them."""
+    if ACCEPTANCE not in (repo / "docs/planning/package.yaml").read_text() and "{held_out}" not in (
+            repo / "docs/planning/package.yaml").read_text():
+        manifest(repo)
+    for rel, body in files.items():
+        path = repo / "tests/acceptance" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    out = {}
+    for ident in sorted({rel.split("/", 1)[0] for rel in files if "/" in rel}):
+        code, out[ident] = run_json(capsys, "heldout", "add", ident, "--dir", str(repo), *flags)
+        assert code == 0, out[ident]
+    shared = [str(repo / "tests/acceptance" / rel) for rel in files if "/" not in rel]
+    if shared:
+        code, out[""] = run_json(capsys, "heldout", "add", "--shared", *shared, "--dir", str(repo), *flags)
+        assert code == 0, out[""]
+    return out
+
+
 def finish(repo: Path, ident: str, path: str, capsys) -> Path:  # noqa: F811
     _, out = run_json(capsys, "start", ident, str(repo), "--worktree")
     wt = Path(out["claim"]["worktree"])

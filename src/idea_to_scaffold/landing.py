@@ -22,7 +22,9 @@ commit that is neither pushed nor made by `its`, land refuses (`base_untrusted`)
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -153,7 +155,11 @@ def land(
 
     landed: list[dict] = []
     skipped: list[dict] = []
-    held_out = gate.Policy.of(gate.manifest_at(pkg, "HEAD") or {}, "HEAD").acceptance  # kept out of the ledger
+    policy = gate.Policy.of(gate.manifest_at(pkg, "HEAD") or {}, "HEAD")
+    held_out = policy.acceptance  # kept out of the ledger
+    store_remote = policy.acceptance_remote or remote
+    if fetch and store_remote:  # the held-out store, which a clone doesn't have (heldout.py)
+        heldout.fetch_store(root, store_remote)
     ready, early = _candidates(pkg, "HEAD", ids, fetch=fetch)
     skipped += early
     pending = list(ready)
@@ -401,7 +407,7 @@ def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspe
         if outcome["reason"] == "check_failed":
             failed = checks[-1]
             return _failed(pkg, claim, {}, checks, Check(failed["name"], failed["command"]), tree, here, before,
-                           folder, policy.commands, policy.run, out["held_out"])
+                           folder, policy, out["held_out"])
         if outcome["reason"] is not None:
             return {"reason": outcome["reason"], "findings": outcome["findings"], "checks": checks,
                     "red_on_parent": out["red_on_parent"], "message": f"{outcome['message']}; {claim.id} was not landed"}
@@ -420,14 +426,14 @@ BASE_CHECKED = ("test", "lint", "acceptance")  # Verify is the item's own: it is
 
 
 def _failed(pkg: Package, claim: cl.Claim, result: dict, checks: list[dict], check: Check, tree: Path, here: Path,
-            before: str, folder: str, commands: dict, settings, held: dict | None) -> dict:
+            before: str, folder: str, policy: gate.Policy, held: dict | None) -> dict:
     """Why a check failed on the merged result, and whose fault it is. A test, lint or held-out check that fails on
     the integration branch too, before the item is merged, is the integration branch's (`base_failing`), not the
     item's (B14). A held-out failure is named by the item whose held-out tests failed."""
     failed = checks[-1]
     name = check.name
     if name in BASE_CHECKED:
-        on_base = _on_base(tree, here, before, check, folder, commands, settings)
+        on_base = _on_base(tree, here, before, check, folder, policy)
         if on_base is not None and not on_base["passed"]:
             base = integration_branch(pkg)
             return {**result, "reason": "base_failing", "checks": checks, "base_check": on_base,
@@ -443,23 +449,29 @@ def _failed(pkg: Package, claim: cl.Claim, result: dict, checks: list[dict], che
             "message": message}
 
 
-def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, commands: dict, settings) -> dict | None:
+def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, policy: gate.Policy) -> dict | None:
     """Run `check` on the integration branch as it was before the merge, in the same worktree: held-out tests of
-    the items done there, after setup. None if the worktree can't be moved there."""
+    the items done there (the folder's and the store's), after setup. None if the worktree can't be moved there."""
     if _git(tree, "checkout", "--detach", "--quiet", "--force", before).returncode != 0:
         return None
+    box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
+        check.name == "acceptance" and policy.acceptance_run == "black-box") else None
     try:
-        view = heldout.show_for(tree, folder, heldout.done_ids(load_backlog(Package.load(here))))
-    except (gitx.GitError, OSError):
-        return None
-    if check.name == "acceptance" and (view is None or not view["runs"]):
-        return {"name": check.name, "command": check.command, "passed": True, "exit_code": 0, "output": "",
-                "skipped": "no held-out test of an item done there"}
-    if commands.get("setup"):
-        setup = run_check(Check("setup", commands["setup"]), here, settings)
-        if not setup["passed"]:
-            return setup
-    return run_check(check, here, settings)
+        try:
+            view = heldout.view(tree, folder, heldout.done_ids(load_backlog(Package.load(here))), black_box=box)
+        except (gitx.GitError, OSError):
+            return None
+        if check.name == "acceptance" and (view is None or not view["runs"]):
+            return {"name": check.name, "command": check.command, "passed": True, "exit_code": 0, "output": "",
+                    "skipped": "no held-out test of an item done there"}
+        if policy.commands.get("setup"):
+            setup = run_check(Check("setup", policy.commands["setup"]), here, policy.run)
+            if not setup["passed"]:
+                return setup
+        return run_check(check, here, policy.run, black_box=box)
+    finally:
+        if box is not None:
+            shutil.rmtree(box, ignore_errors=True)
 
 
 def _reverify(pkg: Package, ident: str, tree: Path, here: Path, before: str, settings,

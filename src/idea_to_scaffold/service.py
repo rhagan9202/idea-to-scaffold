@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import claims as cl
-from . import edits, trust
+from . import edits, store, trust
 from .audit import gate_audit as audit_gate
 from .backlog import BacklogError, load_backlog
 from .checks import failure_report  # noqa: F401 - text the CLI shares with the Stop hook
@@ -411,6 +411,20 @@ def land(where: str | Path, ids: list[str] | None = None, *, allow_test_changes:
     else:
         code = EXIT_OK
     return Outcome(payload, code)
+
+
+@_service
+def heldout(where: str | Path, action: str, ident: str | None = None, files: list[str] | None = None, *,
+            shared: bool = False, push: bool = True, fetch_first: bool = False) -> Outcome:
+    """`its heldout add|list|rm|move`: the held-out store, which a clone doesn't fetch."""
+    pkg = package(where)
+    if action == "add":
+        return Outcome(store.add(pkg, ident, files or [], shared=shared, push=push))
+    if action == "rm":
+        return Outcome(store.remove(pkg, ident or "", files or [], push=push))
+    if action == "move":
+        return Outcome(store.move(pkg, ident or "", push=push))
+    return Outcome(store.listing(pkg, fetch=fetch_first))
 
 
 @_service

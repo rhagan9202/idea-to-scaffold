@@ -280,6 +280,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `gate_error` | 1 | `done`, `review`, `gate`: the gate couldn't compare the branch (git couldn't answer, or the branch is set up wrong), so nothing passed |  |
 | `git_error` | 1 | a git command failed |  |
 | `github_failed` | 1 | `brief --github`: the GitHub CLI (`gh`) isn't installed, isn't signed in, or failed |  |
+| `held_out_in_clone` | 12 | `brief`: the item's held-out tests are committed in the acceptance folder, so an agent's clone has them (`gate.acceptance_source: store`); `its heldout move <ID>` moves them to the held-out store | `folder` |
 | `import_failed` | 1 | `import`: the export can't be read, or conflicts with files in the package |  |
 | `incomplete` | 1 | `promote`: the item has no Done when or Touches | `missing` |
 | `internal_error` | 1 | a bug in `its`; the message says what to report | `version` |
@@ -299,7 +300,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `not_found` | 1 | no such ID, or a file `its` was given can't be read | `mentioned_in` |
 | `not_git` | 1 | the command needs a git repository |  |
 | `not_integration_branch` | 1 | `land`, `renumber`: run it on the integration branch | `branch`, `integration_branch` |
-| `not_on_base` | 1 | `waive`: run it in the main checkout, on the integration branch | `branch`, `integration_branch` |
+| `not_on_base` | 1 | `waive`, `heldout`: run it in the main checkout, on the integration branch | `branch`, `integration_branch` |
 | `not_placeholder` | 1 | `renumber`: the ID is permanent already |  |
 | `not_utf8` | 1 | `link`: a planning file isn't valid UTF-8 text |  |
 | `not_verified` | 5 | `verify --drifted`, `verify --all`: some items failed their checks again; the rest were re-verified | `failed` |

@@ -213,6 +213,13 @@ def cmd_land(args: Namespace) -> int:
                 render.land, render.land_error)
 
 
+def cmd_heldout(args: Namespace) -> int:
+    return _run(args, lambda: service.heldout(args.dir, args.action, getattr(args, "id", None),
+                                              getattr(args, "files", None), shared=getattr(args, "shared", False),
+                                              push=not getattr(args, "no_push", False),
+                                              fetch_first=getattr(args, "fetch", False)), render.heldout)
+
+
 def cmd_waive(args: Namespace) -> int:
     groups = [g for g, on in (("test-changes", args.test_changes), ("outside-touches", args.outside_touches),
                               ("dependencies", args.dependencies)) if on]

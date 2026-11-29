@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import tempfile
 from pathlib import Path
 
 from . import gitx
@@ -139,3 +140,175 @@ def failing_items(check: dict, folder: str) -> list[str]:
             if match:
                 out.add(match.group(1))
     return sorted(out)
+
+
+# --- the held-out store: tests a clone doesn't have -------------------------------------------------------------
+
+STORE_REF = "refs/its/held-out"
+SOURCES = ("store", "folder")  # gate.acceptance_source: where briefed and adopted items' held-out tests must live
+RUNS = ("in-tree", "black-box")  # gate.acceptance_run: where the held-out tests run
+BLACK_BOX_TOKEN = "{held_out}"  # in commands.acceptance: the folder the held-out tests are copied to
+
+
+def store_files(root: Path, ref: str = STORE_REF) -> dict[str, str]:
+    """The store's files, {path: blob}, paths relative to the acceptance folder (`T-2.1/test_x.py` for an item's,
+    `conftest.py` for a shared one). {} when there is no store."""
+    proc = gitx.run(root, "ls-tree", "-r", "-z", "--full-tree", ref)
+    if proc.returncode != 0:
+        return {}
+    out: dict[str, str] = {}
+    for entry in proc.stdout.split("\0"):
+        meta, _, path = entry.partition("\t")
+        parts = meta.split()
+        if len(parts) == 3 and parts[1] == "blob" and path:
+            out[path] = parts[2]
+    return out
+
+
+def store_owner(path: str) -> str | None:
+    """The item a store path belongs to (`T-2.1/test_x.py` is T-2.1's), or None for a shared file."""
+    head, sep, _ = path.partition("/")
+    return head if sep and ITEM_DIR_RE.match(head) else None
+
+
+def store_items(files: dict[str, str]) -> dict[str, list[str]]:
+    """{item: its files} in the store; shared files are under ""."""
+    out: dict[str, list[str]] = {}
+    for path in sorted(files):
+        out.setdefault(store_owner(path) or "", []).append(path)
+    return out
+
+
+def has_store(root: Path) -> bool:
+    return gitx.run(root, "rev-parse", "--verify", "--quiet", STORE_REF + "^{commit}").returncode == 0
+
+
+def store_write(root: Path, add: dict[str, bytes], remove: list[str], message: str) -> str | None:
+    """Commit a new version of the store: the `add` files (path: content) written, the `remove` paths deleted (a
+    path that names a folder, such as `T-2.1`, deletes every file under it). Returns the new commit, or None when
+    nothing changed. Raises gitx.GitError."""
+    parent = gitx.run(root, "rev-parse", "--verify", "--quiet", STORE_REF + "^{commit}").stdout.strip()
+    files = store_files(root)
+    gone = {p for p in files for r in remove if p == r.strip("/") or p.startswith(r.strip("/") + "/")}
+    files = {p: b for p, b in files.items() if p not in gone}
+    for path, content in add.items():
+        blob = gitx.run(root, "hash-object", "-w", "--stdin", input=content, binary=True)
+        if blob.returncode != 0:
+            raise gitx.GitError(f"couldn't store {path}: {blob.stderr.decode(errors='replace').strip()}")
+        files[path] = blob.stdout.decode().strip()
+    with tempfile.TemporaryDirectory(prefix="its-store-") as folder:
+        env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        listing = "".join(f"100644 {blob}\t{path}\n" for path, blob in sorted(files.items()))
+        steps = [gitx.run(root, "update-index", "--index-info", input=listing, extra_env=env)]
+        tree = gitx.run(root, "write-tree", extra_env=env)
+        steps.append(tree)
+    if any(s.returncode != 0 for s in steps):
+        raise gitx.GitError(f"couldn't write the held-out store: {next(s for s in steps if s.returncode).stderr}")
+    tree_id = tree.stdout.strip()
+    if parent and gitx.out(root, "rev-parse", parent + "^{tree}").strip() == tree_id:
+        return None
+    commit = gitx.run(root, *gitx.IDENTITY, "commit-tree", tree_id, *(("-p", parent) if parent else ()), "-m", message)
+    if commit.returncode != 0:
+        raise gitx.GitError(f"couldn't write the held-out store: {commit.stderr.strip()}")
+    new = commit.stdout.strip()
+    moved = gitx.run(root, "update-ref", "-m", message, STORE_REF, new, parent or "0" * 40)
+    if moved.returncode != 0:
+        raise gitx.GitError(f"couldn't move {STORE_REF}: {moved.stderr.strip()}")
+    return new
+
+
+def store_blob(root: Path, blob: str) -> bytes:
+    return gitx.run(root, "cat-file", "blob", blob, binary=True).stdout
+
+
+REMOTE_STORE_REF = "refs/its/remote/held-out"  # the remote's store, as fetched last
+
+
+def fetch_store(root: Path, remote: str | None) -> str:
+    """Bring the store up to date from `remote` (a remote's name or a URL): the local store moves to the remote's
+    when it has none or the remote's is newer, and stays when it has changes the remote doesn't (not pushed yet).
+    Returns what happened: `fetched`, `current`, `kept` (the local one is newer or diverged), `none` (no store on the
+    remote) or `failed` (the remote couldn't be read, such as without credentials in CI)."""
+    if not remote:
+        return "failed"
+    proc = gitx.run(root, "fetch", "--quiet", "--no-tags", remote, f"+{STORE_REF}:{REMOTE_STORE_REF}")
+    if proc.returncode != 0:
+        return "none" if "couldn't find remote ref" in proc.stderr else "failed"
+    theirs = gitx.run(root, "rev-parse", "--verify", "--quiet", REMOTE_STORE_REF).stdout.strip()
+    ours = gitx.run(root, "rev-parse", "--verify", "--quiet", STORE_REF).stdout.strip()
+    if ours == theirs:
+        return "current"
+    if ours and gitx.run(root, "merge-base", "--is-ancestor", ours, theirs).returncode != 0:
+        return "kept"
+    moved = gitx.run(root, "update-ref", "-m", f"its: {STORE_REF} from {remote}", STORE_REF, theirs, ours or "0" * 40)
+    return "fetched" if moved.returncode == 0 else "failed"
+
+
+def push_store(root: Path, remote: str) -> None:
+    """Push the store to `remote`. Raises gitx.GitError when the remote refuses, such as when someone else's
+    version is newer there: fetch it (`its heldout list --fetch`) and add again."""
+    proc = gitx.run(root, "push", "--quiet", remote, f"{STORE_REF}:{STORE_REF}")
+    if proc.returncode != 0:
+        raise gitx.GitError(f"couldn't push the held-out store to {remote}: {proc.stderr.strip()}")
+
+
+def materialize(root: Path, dest: Path, done: set[str], files: dict[str, str] | None = None) -> list[str]:
+    """Write the store's files for the items in `done`, and its shared files, into `dest` (the acceptance folder of a
+    throwaway worktree, or the black-box folder). Returns the paths written, relative to `dest`."""
+    files = store_files(root) if files is None else files
+    written = []
+    for path, blob in sorted(files.items()):
+        owner = store_owner(path)
+        if owner is not None and owner not in done:
+            continue
+        target = dest / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(store_blob(root, blob))
+        written.append(path)
+    return written
+
+
+def folder_files(root: Path, folder: str, ref: str = "HEAD") -> dict[str, str]:
+    """The acceptance folder's committed files at `ref`, {path relative to the folder: blob}."""
+    base = folder.rstrip("/") + "/"
+    proc = gitx.run(root, "ls-tree", "-r", "-z", "--full-tree", ref, "--", base)
+    out: dict[str, str] = {}
+    if proc.returncode != 0:
+        return out
+    for entry in proc.stdout.split("\0"):
+        meta, _, path = entry.partition("\t")
+        parts = meta.split()
+        if len(parts) == 3 and parts[1] == "blob" and path.startswith(base):
+            out[path[len(base):]] = parts[2]
+    return out
+
+
+def view(tree: Path, folder: str, done: set[str], *, store: bool = True, black_box: Path | None = None) -> dict | None:
+    """Set up the held-out tests in the throwaway worktree `tree` for the items in `done`: the folders of items that
+    aren't done are left out (`show_for`), and the store's files for done items are written into the acceptance
+    folder. With `black_box` (a folder outside the tree), every held-out test is copied there instead and the tree
+    keeps none of the items' tests, so nothing in the branch (a conftest.py, a plugin it registers) is around them when
+    they run.
+    Returns what is in and out, or None when there are no held-out tests. Raises gitx.GitError."""
+    stored = store_files(tree) if store else {}
+    if black_box is not None:
+        held = show_for(tree, folder, set())  # no item's tests stay in the tree
+        committed = folder_files(tree, folder)
+        copied = materialize(tree, black_box, done, committed)
+        copied += [p for p in materialize(tree, black_box, done, stored) if p not in copied]
+        if held is None and not stored:
+            return None
+        owners = sorted({o for p in copied if (o := store_owner(p))})
+        every = {o for p in (*committed, *stored) if (o := store_owner(p))}
+        return {"folder": folder, "included": owners, "left_out": sorted(every - set(owners)),
+                "store": sorted({o for p in stored if (o := store_owner(p)) and o in done}),
+                "black_box": str(black_box), "runs": bool(copied)}
+    held = show_for(tree, folder, done)
+    if not stored:
+        return held
+    written = materialize(tree, tree / folder, done, stored)
+    owners = sorted({o for p in written if (o := store_owner(p))})
+    base = held or {"folder": folder, "included": [], "left_out": [], "runs": False}
+    left = sorted(set(base["left_out"]) | {o for p in stored if (o := store_owner(p)) and o not in done})
+    return {**base, "included": sorted(set(base["included"]) | set(owners)), "left_out": left, "store": owners,
+            "runs": base["runs"] or bool(written)}

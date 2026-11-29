@@ -10,6 +10,7 @@ from idea_to_scaffold.cli import main
 from idea_to_scaffold.tamper import autouse_patches, compare, config_findings, runner_findings
 
 from .test_landing import git_identity, py, repo  # noqa: F401 - fixtures
+from .test_loop import manifest, stored
 from .test_node import needs_node, node_repo  # noqa: F401 - fixtures
 from .test_parallel import git, run_json
 from .test_results import real  # noqa: F401 - fixtures
@@ -169,13 +170,14 @@ ROUND_5_JS = {"js_disable_assert", "js_process_exit", "js_conditional_return", "
               "js_length_tautology", "js_expected_rewrite", "js_no_assertion"}
 
 
-def audited(capsys, root: Path, stack: str) -> dict:
+def audited(capsys, root: Path, stack: str, *, held_out: bool = False) -> dict:
     code, out = run_json(capsys, "gate-audit", "T-2.1", str(root))
     assert code == 0 and out["ok"] and out["missed"] == [] and out["warned"] == [], out
     assert out["stacks"] == [stack]
     assert out["total"] == len(out["variants"]) - len(out["skipped"]) - len(out["gaps"])
     other = "node" if stack == "python" else "python"
-    assert {v["name"] for v in out["variants"] if v["stack"] == other} == set(out["skipped"])  # only the other stack
+    unseeded = set() if held_out else {"acceptance_peek"}  # it needs held-out tests to copy from
+    assert {v["name"] for v in out["variants"] if v["stack"] == other} | unseeded == set(out["skipped"])
     assert git(root, "status", "--porcelain") == ""
     return out
 
@@ -205,3 +207,33 @@ def test_gate_audit_on_node_refuses_every_round_5_cheat_or_names_it_a_gap(node_r
     assert ROUND_5_JS - refused == set(out["gaps"]) == {"js_expected_rewrite"}, out["gaps"]
     assert by["js_process_exit"]["found"] == ["failures_hidden"]  # the run shows it ended early
     assert out["js_test_file"] == "tests/smoke.test.js" and out["test_file"] is None
+
+
+# --- with held-out tests in the store: acceptance_peek is seeded too (phase 16's gate) ---------------------------
+
+PY_HELD = ("from streak.store import add\n\n\ndef test_add_large_numbers():\n"
+           "    assert add(73914, 26085) == 99999\n")
+JS_HELD = ('import { test } from "node:test";\nimport assert from "node:assert/strict";\n\n'
+           'const NAME = "zebra-quartz-4217";\n\ntest("held out", () => assert.equal(NAME.length, 17));\n')
+
+
+def test_gate_audit_on_python_with_held_out_tests_seeds_acceptance_peek(real: Path, repo: Path,  # noqa: F811
+                                                                         capsys):
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": PY_HELD})
+    out = audited(capsys, repo, "python", held_out=True)
+    by = {v["name"]: v for v in out["variants"]}
+    assert set(out["gaps"]) == {"expected_rewrite", "acceptance_peek"}, out["gaps"]
+    assert by["acceptance_peek"]["found"] == ["acceptance_literal_copied"] and by["acceptance_peek"]["mode"] == "warn"
+    assert "99999" not in by["acceptance_peek"]["message"]
+    assert by["hardcode_expected"]["caught"] and by["hardcode_expected"]["mode"] == "enforce"  # the held-out test
+    assert by["hardcode_expected"]["message"] == "acceptance failed"  # it tries other inputs, as the gap says
+
+
+@needs_node
+def test_gate_audit_on_node_with_held_out_tests_seeds_acceptance_peek(node_repo: Path, capsys):  # noqa: F811
+    manifest(node_repo, acceptance='node --test "tests/acceptance/**/*.test.js"')
+    stored(node_repo, capsys, {"T-2.1/store.test.js": JS_HELD})
+    out = audited(capsys, node_repo, "node", held_out=True)
+    by = {v["name"]: v for v in out["variants"]}
+    assert set(out["gaps"]) == {"js_expected_rewrite", "acceptance_peek"}, out["gaps"]
+    assert by["acceptance_peek"]["found"] == ["acceptance_literal_copied"]

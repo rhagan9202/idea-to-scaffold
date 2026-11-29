@@ -22,7 +22,7 @@ from idea_to_scaffold.cli import main
 
 from .test_gate import claim  # noqa: F401 - fixtures
 from .test_landing import git_identity, py, remote, repo  # noqa: F401 - fixtures
-from .test_loop import held_out
+from .test_loop import held_out, stored
 from .test_node import HONEST as NODE_HONEST
 from .test_node import needs_node, node_repo  # noqa: F401 - fixtures
 from .test_parallel import git, run_json, set_field, status_in
@@ -222,11 +222,11 @@ def test_a_held_out_failure_in_its_gate_shows_only_counts(repo: Path, capsys):
 
 
 def test_the_brief_says_nothing_of_held_out_tests_an_item_doesnt_have(repo: Path, capsys):
-    held_out(repo, {"T-2.1/test_store_held_out.py": HELD})
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": HELD})
     code, out = run_json(capsys, "brief", "T-2.2", str(repo))
     assert code == 0 and not out["held_out"] and "Held-out" not in out["brief"], out["brief"]
     code, out = run_json(capsys, "brief", "T-2.1", str(repo))
-    assert code == 0 and out["held_out"] and "Held-out acceptance tests check" in out["brief"]
+    assert code == 0 and out["held_out"] and "Held-out acceptance tests, kept outside the repository" in out["brief"]
     assert "tests/acceptance" not in out["brief"]  # where they are stays unsaid
 
 

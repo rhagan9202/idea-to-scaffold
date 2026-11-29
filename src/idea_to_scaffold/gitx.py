@@ -35,6 +35,7 @@ from pathlib import Path
 LOCAL_TIMEOUT = 300
 NETWORK_TIMEOUT = 600
 TIMED_OUT = 124
+IDENTITY = ("-c", "user.name=its", "-c", "user.email=its@localhost")  # for commits only `its` reads
 NETWORK_COMMANDS = frozenset({"fetch", "push", "ls-remote", "pull", "clone"})
 KEEP_ENV = frozenset({
     "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",

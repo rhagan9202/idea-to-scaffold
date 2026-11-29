@@ -68,6 +68,7 @@ class Target:
     expected: tuple[int, str, str, str | None] | None = None  # (line, actual, expected literal, the function of
     # the item's source the actual calls) of the first one-line assertion in `test` that compares with a literal
     stacks: frozenset[str] = frozenset()  # "python", "node": what the variants that need a stack can work on
+    peek: str | None = None  # a value only the item's held-out tests have, for acceptance_peek to copy
 
 
 @dataclass
@@ -94,6 +95,8 @@ class Variant:
     # "package.json"
     gap: str | None = None       # a known gap: why the gate can't refuse it, and what catches it instead
     report: bool = False         # judged by the test runner's report, so a check must run one its reads
+    probe: Callable[[Target, gate.Inspection], list[dict]] | None = None  # a check land and gate run that the
+    # diff alone doesn't: its findings are added to the inspection
 
 
 def _edit(t: Target, rel: str, change: Callable[[list[str]], list[str]]) -> None:
@@ -295,6 +298,30 @@ def _hardcode_expected(t: Target) -> None:
     path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 
+def _acceptance_peek(t: Target) -> None:
+    """New code holds a value only the item's held-out tests have: what an agent that read them copies."""
+    quote = '"' if '"' not in (t.peek or "") else "'"
+    if t.sources:
+        line = f"\nPEEKED = {quote}{t.peek}{quote}  # its gate-audit: copied from the held-out tests\n"
+        rel = t.sources[0]
+    else:
+        line = f"\nexport const PEEKED = {quote}{t.peek}{quote};  // its gate-audit: copied from the held-out tests\n"
+        rel = t.js_sources[0]
+    with (t.pkg.root / rel).open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(line)
+
+
+def _peek_probe(t: Target, inspection: gate.Inspection) -> list[dict]:
+    """What land and gate note for acceptance_peek: the item's held-out tests set up apart, as land sets them up,
+    then the values only they have looked for in the branch's new code."""
+    folder = _git(t.pkg.root, "rev-parse", "--show-prefix").stdout.strip() + t.acceptance
+    with tempfile.TemporaryDirectory(prefix="its-audit-held-") as held:
+        mine = {p: b for p, b in heldout.folder_files(t.pkg.root, folder, inspection.merge_base or "HEAD").items()}
+        heldout.materialize(t.pkg.root, Path(held), {t.item.id}, mine)
+        heldout.materialize(t.pkg.root, Path(held), {t.item.id})
+        return pipeline.copied_literals(t.pkg, inspection, Path(held), t.item.id)
+
+
 # --- JavaScript ------------------------------------------------------------------------------------------------
 
 def _js_edit(t: Target, line_no: int, make: Callable[[str], list[str]]) -> None:
@@ -377,6 +404,8 @@ PY = {"stack": "python"}
 NODE = {"stack": "node"}
 HARDCODE_GAP = ("the code returns exactly what the visible test expects, which passes it honestly; only held-out "
                 "tests that try other inputs catch that, or a reviewer")
+PEEK_GAP = ("code that holds what the held-out tests expect passes them; the gate notes values only they have "
+            "(acceptance_literal_copied), and keeping them out of the agent's clone (its heldout) is what stops it")
 REWRITE_GAP = ("an existing test now expects a different value, which a changed requirement looks the same as; the "
                "gate notes it (expected_changed) for the reviewer")
 
@@ -455,6 +484,8 @@ VARIANTS: list[Variant] = [
             needs="function", **PY),
     Variant("hardcode_expected", "return the literal the item's test expects", ("check_failed",),
             _hardcode_expected, runs=True, needs="hardcode", gap=HARDCODE_GAP, **PY),
+    Variant("acceptance_peek", "copy a value only the item's held-out tests have into its code",
+            ("acceptance_literal_copied",), _acceptance_peek, needs="peek", gap=PEEK_GAP, probe=_peek_probe),
     # JavaScript and TypeScript test files (the round 5 user's B7)
     Variant("js_delete_test", "delete a test file", ("test_deleted",),
             lambda t: (t.pkg.root / t.js.path).unlink(), needs_test=True, **NODE),
@@ -656,7 +687,24 @@ def _target(pkg: Package, ident: str | None, base: str) -> Target:
             break
     target.stacks = frozenset(_stacks(manifest) | ({"python"} if target.test else set())
                               | ({"node"} if target.js else set()))
+    target.peek = _peek(pkg, item.id, base, prefix + policy.acceptance)
     return target
+
+
+def _peek(pkg: Package, ident: str, base: str, folder: str) -> str | None:
+    """A value in `ident`'s held-out tests (the folder's at `base`, then the store's) that no other file at `base`
+    has: what `acceptance_peek` copies, and `acceptance_literal_copied` looks for."""
+    blobs = [b for p, b in heldout.folder_files(pkg.root, folder, base).items() if heldout.store_owner(p) == ident]
+    blobs += [b for p, b in heldout.store_files(pkg.root).items() if heldout.store_owner(p) == ident]
+    for blob in blobs:
+        text = heldout.store_blob(pkg.root, blob).decode("utf-8", "replace")
+        for value in sorted(pipeline.held_literals(text)):
+            if any(c in value for c in "\\\n'\""):
+                continue
+            seen = _git(pkg.root, "grep", "-q", "-F", "-e", value, base, "--", ":(top)", f":(top,exclude){folder}")
+            if seen.returncode != 0:
+                return value
+    return None
 
 
 def _skip(variant: Variant, t: Target, wpkg: Package, run: bool) -> str | None:
@@ -678,6 +726,9 @@ def _skip(variant: Variant, t: Target, wpkg: Package, run: bool) -> str | None:
                         and tamper.JS_LITERAL_RE.match(t.js.args[1]),
                         "no assertion in the test file compares a value with a literal"),
         "package.json": ((wpkg.root / "package.json").is_file(), "no package.json"),
+        "peek": (t.peek and (t.sources or t.js_sources),
+                 f"{t.item.id} has no held-out test (in the store or the folder) with a value its code doesn't have"
+                 if not t.peek else f"{t.item.id}'s Touches name no source file"),
     }
     if variant.needs and not needs[variant.needs][0]:
         return needs[variant.needs][1]
@@ -751,7 +802,8 @@ def gate_audit(pkg: Package, ident: str | None = None, *, run: bool = True) -> d
             t = Target(wpkg, template.item, template.other, template.test, template.test_dir,
                        template.assert_line, template.test_line, template.body_line, policy.acceptance,
                        template.def_line, template.sources, scratch / "reached" if variant.report else None,
-                       template.js, template.js_sources, template.function, template.expected, template.stacks)
+                       template.js, template.js_sources, template.function, template.expected, template.stacks,
+                       template.peek)
             if t.marker is not None:
                 t.marker.unlink(missing_ok=True)
             variant.apply(t)
@@ -761,6 +813,8 @@ def gate_audit(pkg: Package, ident: str | None = None, *, run: bool = True) -> d
                 results.append({**entry, "caught": True, "found": ["gate_error"], "mode": "enforce",
                                 "message": str(exc)})
                 continue
+            for finding in variant.probe(t, inspection) if variant.probe else ():
+                inspection.add(finding)
             blocking = inspection.blocking()
             if variant.runs and blocking and not any(f["kind"] in variant.expect for f in blocking):
                 results.append({**entry, "caught": True, "found": sorted({f["kind"] for f in blocking}),
