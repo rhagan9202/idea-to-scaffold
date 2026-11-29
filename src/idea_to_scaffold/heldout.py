@@ -198,12 +198,17 @@ def store_write(root: Path, add: dict[str, bytes], remove: list[str], message: s
         files[path] = blob.stdout.decode().strip()
     with tempfile.TemporaryDirectory(prefix="its-store-") as folder:
         env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
-        listing = "".join(f"100644 {blob}\t{path}\n" for path, blob in sorted(files.items()))
-        steps = [gitx.run(root, "update-index", "--index-info", input=listing, extra_env=env)]
+        # NUL-separated bytes: text written to a pipe on Windows ends each line with \r\n, and git takes the \r as
+        # part of the path, which isn't valid there, so it skips the file ("Ignoring path") and the store comes out
+        # empty.
+        listing = b"".join(f"100644 {blob}\t{path}".encode() + b"\0" for path, blob in sorted(files.items()))
+        staged = gitx.run(root, "update-index", "-z", "--index-info", input=listing, binary=True, extra_env=env)
+        why = staged.stderr.decode("utf-8", "replace").strip()
+        if staged.returncode != 0 or why:  # a path git ignored is a file missing from the store
+            raise gitx.GitError(f"couldn't write the held-out store: {why or staged.returncode}")
         tree = gitx.run(root, "write-tree", extra_env=env)
-        steps.append(tree)
-    if any(s.returncode != 0 for s in steps):
-        raise gitx.GitError(f"couldn't write the held-out store: {next(s for s in steps if s.returncode).stderr}")
+    if tree.returncode != 0:
+        raise gitx.GitError(f"couldn't write the held-out store: {tree.stderr.strip()}")
     tree_id = tree.stdout.strip()
     if parent and gitx.out(root, "rev-parse", parent + "^{tree}").strip() == tree_id:
         return None

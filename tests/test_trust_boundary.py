@@ -409,3 +409,10 @@ def test_a_branch_that_adds_a_dependency_needs_the_leads_waiver(claim: Path, rep
     assert [f["added"] for f in out["error"]["findings"]] == [['[project] "evil>=1"']]
     waive(repo, "T-2.1", "dependencies", reason="evil is fine, I checked")
     assert finish(claim, capsys=capsys)[0] == 0
+
+
+def test_the_tests_git_runs_no_background_maintenance(tmp_path: Path):
+    """conftest.py turns automatic maintenance off for the suite, and `its`'s git keeps it (GIT_CONFIG_GLOBAL), so a
+    commit never starts a repack while a fixture copies the repo."""
+    assert gitx.run(tmp_path, "config", "--get", "maintenance.auto").stdout.strip() == "false"
+    assert gitx.run(tmp_path, "config", "--get", "gc.auto").stdout.strip() == "0"

@@ -9,7 +9,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from idea_to_scaffold import heldout
+import pytest
+
+from idea_to_scaffold import gitx, heldout
 
 from .test_landing import git_identity, remote, repo  # noqa: F401 - fixtures
 from .test_loop import ACCEPTANCE, held_out, manifest, stored  # noqa: F401
@@ -41,6 +43,17 @@ def test_heldout_add_list_and_rm_keep_tests_in_a_ref_of_their_own(repo: Path, re
     assert run_json(capsys, "heldout", "rm", "T-2.2", "--dir", str(repo))[1]["error"]["code"] == "not_found"
     assert run_json(capsys, "heldout", "add", "T-9.9", "--dir", str(repo))[1]["error"]["code"] == "not_found"
 
+
+def test_the_store_holds_every_file_it_was_given_or_refuses(repo: Path):  # noqa: F811
+    """What the store reports writing is read back from the ref itself: on Windows a text pipe once turned each path
+    into `path\\r`, which git skipped as invalid, so the store came out empty while `add` listed the files."""
+    files = {"T-2.1/test_a.py": b"def test_a():\n    assert True\n", "T-2.1/data/b c.json": b"{}", "conftest.py": b"\n"}
+    assert heldout.store_write(repo, files, [], "store three files")
+    assert sorted(heldout.store_files(repo)) == sorted(files)
+    assert {p: heldout.store_blob(repo, b) for p, b in heldout.store_files(repo).items()} == files
+    with pytest.raises(gitx.GitError, match="couldn't write the held-out store"):
+        heldout.store_write(repo, {"T-2.1/.git/hooks/post-checkout": b"x"}, [], "a path git won't take")
+    assert sorted(heldout.store_files(repo)) == sorted(files)  # unchanged
 
 def test_a_briefed_items_held_out_tests_are_absent_from_the_agents_clone(repo: Path, remote: Path,  # noqa: F811
                                                                         tmp_path: Path, capsys):

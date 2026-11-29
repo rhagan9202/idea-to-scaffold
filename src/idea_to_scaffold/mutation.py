@@ -227,13 +227,13 @@ def check(pkg: Package, inspection: gate.Inspection, here: Path, verify: Check, 
         if left <= 1:
             break
         target = here / mutant.path
-        original = target.read_text(encoding="utf-8")
+        original = target.read_bytes()  # put back byte for byte: a text write on Windows would turn \n into \r\n
         try:
-            target.write_text(mutant.text, encoding="utf-8")
+            target.write_text(mutant.text, encoding="utf-8", newline="")
             _clear_bytecode(target)
             result = run_check(verify, here, Settings(settings.env, min(settings.timeout, left)), ignore=list(ignore))
         finally:
-            target.write_text(original, encoding="utf-8")
+            target.write_bytes(original)
             _clear_bytecode(target)
         (survived if result["passed"] else killed).append(mutant)
     ran = len(killed) + len(survived)

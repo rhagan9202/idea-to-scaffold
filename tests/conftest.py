@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -10,6 +12,30 @@ from idea_to_scaffold.cli import main
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "examples" / "streak" / "chat-export.md"
+
+
+_GIT_FOLDER: Path | None = None
+
+
+def pytest_configure(config) -> None:
+    """Git without automatic maintenance, for every git the tests run (`its` keeps GIT_CONFIG_GLOBAL). Recent git
+    runs maintenance in the background after a commit; in a scaffolded repo it repacks the loose objects while
+    `golden` copies the repo, which can lose a file mid-copy or copy half a repack. The person's own global
+    settings still apply, included first."""
+    global _GIT_FOLDER
+    folder = _GIT_FOLDER = Path(tempfile.mkdtemp(prefix="its-tests-git-"))
+    mine = [Path(os.environ["GIT_CONFIG_GLOBAL"])] if os.environ.get("GIT_CONFIG_GLOBAL") else [
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git" / "config",
+        Path.home() / ".gitconfig"]
+    included = "".join(f"[include]\n\tpath = {p.as_posix()}\n" for p in mine if p.is_file())
+    (folder / "gitconfig").write_text(included + "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+                                      encoding="utf-8")
+    os.environ["GIT_CONFIG_GLOBAL"] = str(folder / "gitconfig")
+
+
+def pytest_unconfigure(config) -> None:
+    if _GIT_FOLDER is not None:
+        shutil.rmtree(_GIT_FOLDER, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
