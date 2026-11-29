@@ -573,6 +573,8 @@ def adopt(out: Outcome, args: Namespace) -> None:
 
 def brief(out: Outcome, args: Namespace) -> None:
     p = out.payload
+    for w in p.get("warnings") or []:
+        print(f"warning: {w['kind']}: {w['message']}", file=sys.stderr)
     issue = p["issue"]
     if issue is None:
         sys.stdout.write(p["brief"])
@@ -624,6 +626,9 @@ def heldout(out: Outcome, args: Namespace) -> None:
             print(f"{item['id']}: in {where}" + (f" ({item['files']} file(s) in the store)" if item["files"] else ""))
         if p["shared"]:
             print(f"shared, in the store: {', '.join(p['shared'])}")
+        if p.get("migrated"):
+            print(f"note: the store moved out of the repository's refs, into {p['store_path']}; git gc drops the old "
+                  "copies from the repository's objects")
         if p["source"] == "store" and any("folder" in i["where"] for i in p["items"]):
             print("note: its brief refuses items whose held-out tests are in the folder, which a clone has; "
                   "its heldout move <ID> moves them to the store")
@@ -634,8 +639,16 @@ def heldout(out: Outcome, args: Namespace) -> None:
         for path in p["tracked"]:
             print(f"warning: {path} is committed, so a clone has it too; its heldout move takes a folder off the "
                   "branch", file=sys.stderr)
-        if p["excluded"]:
-            print(f"kept on disk for you to edit, and excluded from git: {', '.join(p['excluded'])}")
+        if p["cleared"]:
+            print(f"took {len(p['cleared'])} file(s) off the disk, where an agent's worktree could read them; "
+                  f"its heldout get {p['id'] or '<ID>'} writes them back to edit")
+        elif p["excluded"]:
+            print(f"kept on disk, and excluded from git: {', '.join(p['excluded'])}")
+    elif args.action == "get":
+        print(f"wrote {len(p['written'])} file(s) for {p['id']}, excluded from git: {', '.join(p['written'])}")
+        print(f"note: they are on disk, where an agent's worktree beside this checkout can read them; its heldout add "
+              f"{p['id']} stores your edits and takes them off again")
+        return
     elif args.action == "rm":
         print(f"removed from the store: {', '.join(p['removed'])}")
     else:

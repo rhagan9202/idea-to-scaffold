@@ -27,15 +27,24 @@ def test_heldout_add_list_and_rm_keep_tests_in_a_ref_of_their_own(repo: Path, re
     assert added["stored"] == ["T-2.1/helpers/data.json", "T-2.1/test_store_held_out.py"], added
     assert added["pushed"] == "origin" and added["excluded"] == ["/tests/acceptance/T-2.1/"]
     assert out[""]["stored"] == ["conftest.py"] and out[""]["excluded"] == ["/tests/acceptance/conftest.py"]
-    assert git(repo, "status", "--porcelain") == ""  # kept on disk, but git doesn't offer to commit them
-    assert git(remote, "rev-parse", heldout.STORE_REF) == git(repo, "rev-parse", heldout.STORE_REF)
+    assert added["cleared"] == ["tests/acceptance/T-2.1/helpers/data.json",
+                                "tests/acceptance/T-2.1/test_store_held_out.py"]  # off the disk (phase 20)
+    assert not (repo / "tests/acceptance/T-2.1").exists()
+    assert git(repo, "status", "--porcelain") == ""
+    store = heldout.store_repo(repo)  # a bare repository in the state folder, not a ref of the repository
+    assert store != repo and git(remote, "rev-parse", heldout.STORE_REF) == git(store, "rev-parse", heldout.STORE_REF)
+    assert subprocess.run(["git", "rev-parse", "--verify", "--quiet", heldout.STORE_REF], cwd=repo).returncode != 0
     assert git(repo, "ls-tree", "-r", "--name-only", "main", "--", "tests/acceptance") == ""
 
     code, listed = run_json(capsys, "heldout", "list", str(repo))
     assert code == 0 and listed["items"] == [{"id": "T-2.1", "where": ["store"], "files": 2}], listed
     assert listed["shared"] == ["conftest.py"] and listed["source"] == "store"
-    again = run_json(capsys, "heldout", "add", "T-2.1", "--dir", str(repo))[1]
-    assert again["changed"] is False
+    code, got = run_json(capsys, "heldout", "get", "T-2.1", "--dir", str(repo))  # back on disk, to edit
+    assert code == 0 and got["written"] == ["tests/acceptance/T-2.1/helpers/data.json",
+                                            "tests/acceptance/T-2.1/test_store_held_out.py"], got
+    assert (repo / "tests/acceptance/T-2.1/test_store_held_out.py").read_text() == STORE
+    again = run_json(capsys, "heldout", "add", "T-2.1", "--dir", str(repo), "--keep")[1]
+    assert again["changed"] is False and again["cleared"] == [] and (repo / "tests/acceptance/T-2.1").is_dir()
 
     code, out = run_json(capsys, "heldout", "rm", "T-2.1", "helpers/data.json", "--dir", str(repo))
     assert code == 0 and out["removed"] == ["T-2.1/helpers/data.json"], out

@@ -300,17 +300,28 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_waive)
 
-    s = add("heldout", "keep items' held-out tests in a ref a clone doesn't fetch (refs/its/held-out), which land "
-                         "and gate run: add, list, rm or move them")
+    s = add("heldout", "keep items' held-out tests in a store of their own (refs/its/held-out, in a repository in "
+                         "the state folder, pushed where a clone doesn't fetch), which land and gate run: add, get, "
+                         "list, rm or move them")
     held = s.add_subparsers(dest="action", required=True, metavar="<action>")
     h = held.add_parser("add", help="store held-out tests for an item (default: every file in its acceptance folder)",
                         description="store held-out tests for an item: by default every file in tests/acceptance/<ID>/ "
-                                    "on disk, which stay there for you to edit, excluded from git")
+                                    "on disk, which are then taken off the disk, where an agent's worktree beside the "
+                                    "checkout could read them (its heldout get writes them back)")
     h.add_argument("id", nargs="?", help="the item (leave it out with --shared)")
     h.add_argument("files", nargs="*", metavar="FILE")
     h.add_argument("--shared", action="store_true", help="store FILEs that every item's held-out tests share")
+    h.add_argument("--keep", action="store_true", help="leave the files on disk, excluded from git")
     h.add_argument("--dir", default=".", help=dir_help)
     h.add_argument("--no-push", action="store_true", help="keep the change local (by default it is pushed)")
+    h.add_argument("--json", action="store_true", help=json_help)
+    h = held.add_parser("get", help="write an item's stored held-out tests back into its acceptance folder, to edit",
+                        description="write an item's stored held-out tests (or the FILEs named, paths in its folder) "
+                                    "into tests/acceptance/<ID>/, excluded from git; its heldout add stores them again "
+                                    "and takes them off the disk")
+    h.add_argument("id")
+    h.add_argument("files", nargs="*", metavar="FILE")
+    h.add_argument("--dir", default=".", help=dir_help)
     h.add_argument("--json", action="store_true", help=json_help)
     h = held.add_parser("list", help="the items with held-out tests, and where they are",
                         description="the items with held-out tests, and where they are: the store, the folder, or both")

@@ -244,7 +244,8 @@ def cmd_heldout(args: Namespace) -> int:
     return _run(args, lambda: service.heldout(args.dir, args.action, getattr(args, "id", None),
                                               getattr(args, "files", None), shared=getattr(args, "shared", False),
                                               push=not getattr(args, "no_push", False),
-                                              fetch_first=getattr(args, "fetch", False)), render.heldout)
+                                              fetch_first=getattr(args, "fetch", False),
+                                              keep=getattr(args, "keep", False)), render.heldout)
 
 
 def cmd_waive(args: Namespace) -> int:

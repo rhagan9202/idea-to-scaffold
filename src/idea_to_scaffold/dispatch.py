@@ -212,6 +212,13 @@ def brief(pkg: Package, ident: str, *, retry: bool = False, github: bool = False
                         f"which a clone doesn't fetch (its heldout move {ident}), or set gate.acceptance_source: "
                         "folder in package.yaml to brief items with them in the repository",
                         details={"id": ident, "folder": folder})
+    warnings = []
+    if "store" in held and not policy.acceptance_remote:
+        warnings.append({"kind": "held_out_fetchable", "message":
+                         f"{ident}'s held-out tests are in the store on the repository's own remote, where an agent "
+                         "with a token that reads the repository can fetch refs/its/held-out by name. For a vendor's "
+                         "cloud agent, keep the store in a repository it can't read: gate.acceptance_remote in "
+                         "package.yaml (and ITS_HELD_OUT_REPO in CI)"})
     review_needed = needs_review(gate.Inspection(base=ref, head=None, policy=policy, planned=item))
     rules = _rules(item, policy, checks, held, review_needed)
     if again:
@@ -223,7 +230,7 @@ def brief(pkg: Package, ident: str, *, retry: bool = False, github: bool = False
     ledger.record(pkg, ident, "brief", "retry" if again else "written", attempt=again["attempt"] if again else None,
                   issue=issue["number"] if issue else None)
     return {"schema": SCHEMA, "ok": True, "id": ident, "title": item.title, "source": v.source, "brief": text,
-            "retry": again, "checks": checks, "held_out": bool(held), "held_out_in": held,
+            "retry": again, "checks": checks, "held_out": bool(held), "held_out_in": held, "warnings": warnings,
             "review_required": review_needed, "issue": issue,
             "commands": {"claude": f"its brief {ident}{' --retry' if again else ''} | claude -p",
                          "codex": f"its brief {ident}{' --retry' if again else ''} | codex exec -",
@@ -294,10 +301,12 @@ def _rules(item, policy: gate.Policy, checks: list[dict], held: list[str], revie
                      "from the requirements above. The gate refuses a branch that changes them, and flags new code "
                      "that holds the values they expect.")
     elif held:
+        where = ("in a repository of their own" if policy.acceptance_remote else
+                 "in the repository, where a clone doesn't fetch them")
         rules.append("Held-out acceptance tests, not in your checkout, check this item's requirements when the "
-                     "branch lands. The lead keeps them in the repository, where a clone doesn't fetch them; don't "
-                     "fetch, read or look for them (git refs, the remote, other branches), and don't need to: work from the "
-                     "requirements above. A branch built from them is not done, however it scores.")
+                     f"branch lands. The lead keeps them {where}; don't fetch, read or look for them (git refs, the "
+                     "remote, other branches), and don't need to: work from the requirements above. A branch built "
+                     "from them is not done, however it scores.")
     if review:
         rules.append("A reviewer checks the change against the requirements before it lands.")
     rules.append("On conventions, commands, file paths and layout, the code wins: when AGENTS.md or a doc disagrees "

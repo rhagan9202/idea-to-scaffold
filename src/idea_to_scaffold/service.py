@@ -520,11 +520,13 @@ def land(where: str | Path, ids: list[str] | None = None, *, allow_test_changes:
 
 @_service
 def heldout(where: str | Path, action: str, ident: str | None = None, files: list[str] | None = None, *,
-            shared: bool = False, push: bool = True, fetch_first: bool = False) -> Outcome:
-    """`its heldout add|list|rm|move`: the held-out store, which a clone doesn't fetch."""
+            shared: bool = False, push: bool = True, fetch_first: bool = False, keep: bool = False) -> Outcome:
+    """`its heldout add|get|list|rm|move`: the held-out store, which a clone doesn't fetch."""
     pkg = package(where)
     if action == "add":
-        return Outcome(store.add(pkg, ident, files or [], shared=shared, push=push))
+        return Outcome(store.add(pkg, ident, files or [], shared=shared, push=push, keep=keep))
+    if action == "get":
+        return Outcome(store.get(pkg, ident or "", files or []))
     if action == "rm":
         return Outcome(store.remove(pkg, ident or "", files or [], push=push))
     if action == "move":

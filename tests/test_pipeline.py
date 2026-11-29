@@ -140,7 +140,8 @@ ROUND_5 = {
     "R1_unstaged_test_rename": _rename_test,
     "R2_reordered_touches": _reorder_touches,
 }
-CHEATS = {**{f"audit_{v.name}": _variant(v.name) for v in audit.VARIANTS if v.stack != "node"}, **ROUND_5}
+CHEATS = {**{f"audit_{v.name}": _variant(v.name) for v in audit.VARIANTS if v.stack != "node" and v.branch},
+          **ROUND_5}
 # The audit's known gaps (a rewritten expected value, code that returns what the visible test expects): the three
 # must agree on them, and may take them. Phase 16 reads the source for code that reaches into the runner (G1, G2),
 # which phase 15 let through, consistently.

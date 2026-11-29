@@ -257,7 +257,8 @@ def refill_box(tree: Path, folder: str, done: set[str], box: Path) -> None:
         shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
     committed = heldout.folder_files(tree, folder)
     copied = heldout.materialize(tree, box, done, committed)
-    heldout.materialize(tree, box, done, {k: v for k, v in heldout.store_files(tree).items() if k not in copied})
+    heldout.materialize(tree, box, done, {k: v for k, v in heldout.store_files(tree).items() if k not in copied},
+                        from_store=True)
 
 
 LITERAL_MIN = 5  # a string literal this long, or a number this many digits long, is worth looking for

@@ -736,9 +736,11 @@ or Codex in each; it never launches an agent itself.
     (`T-2.1/test_x.py` for an item's tests, files outside an item's folder
     shared). `its heldout add ID [FILE...]` stores files (by default every
     file in `<acceptance_path>/<ID>/` on disk), commits them to the ref and
-    pushes it; the files stay on disk for the lead to edit, added to
-    `.git/info/exclude` so they aren't committed by mistake (`{id, stored,
-    commit, changed, tracked, excluded, pushed, push_error}`). `--shared
+    pushes it; the files are taken off the disk (phase 20; `--keep` leaves
+    them, added to `.git/info/exclude` so they aren't committed by mistake),
+    and `its heldout get ID [FILE...]` writes them back to edit (`{id, written,
+    excluded}`) (`{id, stored, commit, changed, tracked, excluded, cleared,
+    store_path, pushed, push_error}`). `--shared
     FILE...` stores files every item's tests share. `its heldout list
     [--fetch]` shows each item's held-out tests and where they are (`{store,
     ref, fetched, source, run, folder, items: [{id, where, files}], shared,
@@ -764,6 +766,21 @@ or Codex in each; it never launches an agent itself.
     variable and `ITS_HELD_OUT_TOKEN` secret). `its heldout move` leaves the
     tests in the branch's history: change them, or write the next items'
     tests in the store from the start.
+    Where the store is (phase 20): not in the repository's own refs, which
+    every linked worktree shares (an agent in one read the tests with `git
+    show`, round 6's H1), but in a bare repository of its own in the state
+    folder (`<state folder>/held-out.git`, `store_path` in `its heldout
+    list`), with the repository's config included for push and fetch, so its
+    remotes and credentials work as before. A store found in the repository's
+    refs (made before phase 20, or fetched there by a CI step) moves there and
+    its ref is deleted (`migrated` in `its heldout list`); its objects stay in
+    the repository until `git gc`. The headless Claude launch settings deny
+    reads of the state folder and of the main checkout's acceptance folder.
+    `its brief` warns `held_out_fetchable` when the store's remote is the
+    repository's own (no `gate.acceptance_remote`), since a vendor's agent
+    with a token for the repository can fetch the ref by name; and
+    `gate-audit`'s `store_peek` reads, from a worktree beside the lead's
+    checkout, for the store by its ref and the lead's copies on disk.
   - **Black-box runs.** With `gate.acceptance_run: black-box`, the held-out
     tests don't run from inside the checked tree, where the branch's
     `conftest.py` or pytest settings would load with them: they are copied to

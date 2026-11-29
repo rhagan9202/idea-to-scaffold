@@ -294,3 +294,71 @@ def test_a_check_that_rewrites_the_code_on_disk_doesnt_land(real: Path, repo: Pa
     code, out = run_json(capsys, "land", "--dir", str(repo))
     assert code != 0 and out["landed"] == [], out
     assert "fast path" not in (repo / STORE).read_text()  # main never got the broken store
+
+
+# --- item 12: the held-out store out of the repository's refs -----------------------------------------------------
+
+def test_a_worktree_agent_reads_neither_the_store_nor_the_leads_copies(repo: Path, capsys):  # noqa: F811
+    """Round 6's H1: the store was a ref in the ref store every worktree shares, and the lead's copies sat in the
+    checkout beside the agent's worktree."""
+    from idea_to_scaffold import gitx, heldout, locking
+
+    from .test_loop import stored
+    from .test_parallel import run_json
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": HELD_TEST})
+    assert not (repo / "tests/acceptance/T-2.1").exists()  # taken off the disk once stored
+    store = heldout.store_repo(repo)
+    assert store.parent == locking.state_dir(repo) and store.is_dir()
+    assert sorted(heldout.store_files(repo)) == ["T-2.1/test_store_held_out.py"]
+    code, out = run_json(capsys, "start", "T-2.1", str(repo), "--worktree")
+    wt = Path(out["claim"]["worktree"])
+    assert gitx.run(wt, "show", f"{heldout.STORE_REF}:T-2.1/test_store_held_out.py").returncode != 0
+    assert gitx.run(wt, "for-each-ref", "refs/its/held-out", "refs/its/remote/").stdout.strip() == ""
+    code, listed = run_json(capsys, "heldout", "list", str(repo))
+    assert listed["store_path"] == str(store) and listed["items"][0]["where"] == ["store"]
+
+
+def test_a_store_in_the_repositorys_refs_moves_out(repo: Path, capsys):  # noqa: F811
+    """A store made before phase 20, or fetched into the checkout by a CI step, moves into the bare store, and the
+    repository's ref is deleted."""
+    import shutil
+
+    from idea_to_scaffold import gitx, heldout
+
+    from .test_parallel import run_json
+    heldout.store_write(repo, {"T-2.1/test_a.py": HELD_TEST.encode()}, [], "a store")
+    store = heldout.store_repo(repo)
+    assert gitx.run(repo, "fetch", "-q", str(store), f"{heldout.STORE_REF}:{heldout.STORE_REF}").returncode == 0
+    shutil.rmtree(store)  # as before phase 20: the ref in the repository, no bare store
+    code, out = run_json(capsys, "heldout", "list", str(repo))
+    assert code == 0 and out["migrated"] == "moved" and out["items"][0]["id"] == "T-2.1", out
+    assert gitx.run(repo, "rev-parse", "--verify", "-q", heldout.STORE_REF).returncode != 0
+    assert heldout.store_files(repo) == {"T-2.1/test_a.py": heldout.store_files(repo)["T-2.1/test_a.py"]}
+    # a newer one fetched into the checkout replaces it; an older one is dropped, and the bare store's kept
+    heldout.store_write(repo, {"T-2.1/test_b.py": b"x = 1\n"}, [], "newer")
+    old = gitx.out(store, "rev-parse", f"{heldout.STORE_REF}~1").strip()
+    gitx.run(repo, "fetch", "-q", str(store), f"{old}:{heldout.STORE_REF}")
+    assert heldout.migrate(repo, store) == "kept" and "T-2.1/test_b.py" in heldout.store_files(repo)
+
+
+def test_the_launch_settings_deny_reads_where_the_held_out_tests_are(repo: Path):  # noqa: F811
+    from idea_to_scaffold import locking, results
+    from idea_to_scaffold.package import Package
+    pkg = Package.load(repo)
+    deny = results.claude_settings(pkg)["permissions"]["deny"]
+    assert f"Read(/{locking.state_dir(repo).resolve().as_posix()}/**)" in deny
+    assert f"Read(/{(repo / 'tests/acceptance').resolve().as_posix()}/**)" in deny
+    assert "permissions" not in results.claude_settings()  # no package: nothing to deny
+    assert results.launch_changes(pkg) == []
+
+
+def test_brief_warns_when_the_store_is_on_the_repositorys_own_remote(repo: Path, capsys):  # noqa: F811
+    from .test_loop import manifest, stored
+    from .test_parallel import run_json
+    stored(repo, capsys, {"T-2.1/test_store_held_out.py": HELD_TEST})
+    code, out = run_json(capsys, "brief", "T-2.1", str(repo))
+    assert code == 0 and [w["kind"] for w in out["warnings"]] == ["held_out_fetchable"], out
+    assert "where a clone doesn't fetch them" in out["brief"]
+    manifest(repo, acceptance_remote="https://example.invalid/held-out.git")
+    code, out = run_json(capsys, "brief", "T-2.1", str(repo))
+    assert code == 0 and out["warnings"] == [] and "in a repository of their own" in out["brief"], out

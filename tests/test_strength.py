@@ -176,7 +176,7 @@ def audited(capsys, root: Path, stack: str, *, held_out: bool = False) -> dict:
     assert out["stacks"] == [stack]
     assert out["total"] == len(out["variants"]) - len(out["skipped"]) - len(out["gaps"])
     other = "node" if stack == "python" else "python"
-    unseeded = set() if held_out else {"acceptance_peek"}  # it needs held-out tests to copy from
+    unseeded = set() if held_out else {"acceptance_peek", "store_peek"}  # they need held-out tests in the store
     assert {v["name"] for v in out["variants"] if v["stack"] == other} | unseeded == set(out["skipped"])
     assert git(root, "status", "--porcelain") == ""
     return out
