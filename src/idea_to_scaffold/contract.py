@@ -88,8 +88,8 @@ ERRORS: dict[str, Code] = {
     "bad_status": Code("the status isn't a backlog status, or the item's status doesn't allow the command",
                        fields=("status",)),
     "bad_title": Code("`propose`: a proposal needs a title"),
-    "base_untrusted": Code("`land`: the integration branch has commits that `its` didn't record and that aren't on "
-                           "the remote; a person looks, then `land --accept-base` trusts them",
+    "base_untrusted": Code("`land`, and `gate` run by the lead: the integration branch has commits that `its` "
+                           "didn't record and that aren't on the remote; a person looks, then `land --accept-base` trusts them",
                            (EXIT_NOT_LANDED,), ("integration_branch", "commits")),
     "behind_remote": Code("`start` on the integration branch: it is behind its remote copy, so its backlog is "
                           "stale; pull first", fields=("branch", "base", "behind")),
@@ -189,12 +189,12 @@ ERRORS: dict[str, Code] = {
                            "change is kept", fields=("status", "was")),
     "test_changes": Code(_REFUSAL + "test changes (tests, test config, or how the item is verified); the lead waives "
                          "them with `its waive <ID> --test-changes`", (EXIT_REFUSED,), ("findings", "warnings")),
-    "repo_config_changed": Code("`land`: the repository's git config names programs or remotes that changed since "
-                                "`its` recorded it; a person looks, then `land --accept-base` records them",
+    "repo_config_changed": Code("`land`, and `gate` run by the lead: the repository's git config names programs "
+                                "or remotes that changed since `its` recorded it; a person looks, then `land --accept-base` records them",
                                 (EXIT_NOT_LANDED,), ("keys",)),
     "too_many_candidates": Code("`adopt`: the item has `gate.max_candidates` candidate branches already",
                                 fields=("candidates", "max_candidates")),
-    "trust_record_unreadable": Code("`land`: the record of which integration-branch commits `its` trusts can't be "
+    "trust_record_unreadable": Code("`land`, `gate`: the record of which integration-branch commits `its` trusts can't be "
                                     "read, or is gone for a branch `its` recorded before; a person looks, then "
                                     "`land --accept-base` writes it again", (EXIT_NOT_LANDED,), ("integration_branch",)),
     "usage": Code("the command line is wrong", (EXIT_USAGE,)),

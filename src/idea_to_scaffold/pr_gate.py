@@ -25,7 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, ledger, pipeline
+from . import gate, gitx, heldout, ledger, pipeline, trust
 from .backlog import BACKLOG, load_backlog, parse_backlog
 from .checks import Check
 from .contract import EXIT_CHECK_FAILED, EXIT_NOT_LANDED, EXIT_OK, EXIT_REFUSED, SCHEMA, WorkError
@@ -60,6 +60,46 @@ def base_of(pkg: Package, base: str | None) -> str:
         raise WorkError("no_base", f"there is no {name} here to gate against; fetch it (CI: actions/checkout with "
                         "fetch-depth: 0), or name one with --base")
     return resolved
+
+
+def guard_base(pkg: Package, base_ref: str) -> None:
+    """Land's two guards, where `its` has a record to go by: the lead's checkout, not a fresh CI clone (round 6 T4,
+    T5). The gate checks a merge out (git runs a smudge filter the repository's config names) and reads its rules
+    from the base (which an agent's worktree can move, with a waiver on it). So refuse `repo_config_changed` and
+    `base_untrusted` as land does. With nothing recorded for the base there is nothing to say what is trusted; the
+    config is still checked as land checks it on first use, except in CI (`CI` or `GITHUB_ACTIONS` set), where the
+    clone is fresh and the checkout action writes config of its own."""
+    remote = remote_of(pkg)
+    name = base_ref.split("/", 1)[1] if remote and base_ref.startswith(f"{remote}/") else base_ref
+    root = pkg.root
+    left = None
+    try:
+        recorded = bool(trust.tips(root, name, strict=True))
+        if not recorded and (os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS")):
+            return
+        changed = trust.config_changes(root)
+        if recorded and not changed:
+            left = trust.untrusted(root, name, base_ref, remote)
+    except trust.RecordUnreadable as exc:
+        raise WorkError("trust_record_unreadable", f"its can't tell which of {name}'s commits it trusts: {exc}; look "
+                        f"at {name}, then run its land --accept-base", EXIT_NOT_LANDED,
+                        {"integration_branch": name}) from exc
+    except gitx.GitError as exc:
+        raise WorkError("git_error", f"couldn't read {name}'s history: {exc}") from exc
+    if changed:
+        raise WorkError(
+            "repo_config_changed",
+            f"the repository's git config names programs or remotes that its hasn't seen ({', '.join(changed[:5])}"
+            f"{', ...' if len(changed) > 5 else ''}), and git would run them when the gate checks the merge out; look "
+            "at them (git config --list --show-scope), then run its land --accept-base if they are yours",
+            EXIT_NOT_LANDED, {"keys": changed})
+    if left:
+        raise WorkError(
+            "base_untrusted",
+            f"{name} has {len(left)} commit(s) that its didn't make and that aren't pushed ({left[0]}"
+            f"{', ...' if len(left) > 1 else ''}), and the gate reads its rules from {name}; look at them (git log "
+            f"{name}), then run its land --accept-base if they are yours", EXIT_NOT_LANDED,
+            {"integration_branch": name, "commits": left})
 
 
 def branch_of(pkg: Package, ref: str) -> str | None:
@@ -132,6 +172,7 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
     if not cl.in_git(pkg.root):
         raise WorkError("not_git", "its gate needs a git repository")
     base_ref = base_of(pkg, base)
+    guard_base(pkg, base_ref)
     head = resolve_ref(pkg, ref)
     branch = branch_of(pkg, ref)
     ids, found_by = ([ident], "--id") if ident else find_items(pkg, base_ref, head, branch,

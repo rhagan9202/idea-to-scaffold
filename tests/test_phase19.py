@@ -11,9 +11,10 @@ import pytest
 
 from idea_to_scaffold import locking
 
+from .test_gate import claim  # noqa: F401
 from .test_landing import git_identity, remote, repo  # noqa: F401 - fixtures
 from .test_loop import NEEDS, finish, manifest, stored
-from .test_parallel import git, run_json
+from .test_parallel import git, run_json, set_field
 from .test_results import BROKEN, HONEST, STORE, real  # noqa: F401
 
 
@@ -133,3 +134,54 @@ def test_a_trust_record_code_under_test_broke_fails_closed(real: Path, repo: Pat
     trust_file.rmdir()  # deleting the record doesn't help: its marked main as recorded
     code, out = run_json(capsys, "land", "--dir", str(repo))
     assert code == 7 and out["error"]["code"] == "trust_record_unreadable", out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the planted filter is a POSIX shell command")
+def test_the_leads_gate_refuses_a_planted_smudge_filter(real: Path, repo: Path, capsys, monkeypatch):  # noqa: F811
+    """Round 6 T4: land refused a filter planted from the worktree (repo_config_changed), but its gate ran it."""
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    common = Path(git(real, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    marker = real.parent / "filter-ran"
+    git(real, "config", "filter.its-x.smudge", f"sh -c 'echo ran >> {marker}; cat'")
+    (common / "info").mkdir(exist_ok=True)
+    (common / "info/attributes").write_text("*.py filter=its-x\n")
+    (real / STORE).write_text(HONEST)
+    git(real, "add", "-A")
+    git(real, "commit", "-qm", "add [T-2.1]")
+    marker.unlink(missing_ok=True)
+    code, out = run_json(capsys, "gate", git(real, "branch", "--show-current"), str(repo))
+    assert code == 7 and out["error"]["code"] == "repo_config_changed", out
+    assert not marker.exists()
+
+
+def test_the_leads_gate_refuses_rules_from_a_main_the_agent_moved(claim: Path, repo: Path, capsys):  # noqa: F811
+    """Round 6 T5: its gate read its rules, a self-waiver included, from a main the agent moved."""
+    assert run_json(capsys, "land", "--dir", str(repo))[0] == 3  # nothing ready, but main is recorded as trusted
+    wt = claim.parent / "agent-main"
+    git(claim, "worktree", "add", "-q", "--detach", str(wt), "main")
+    set_field(wt, "T-2.1", "Waiver", "2026-11-28; test-changes; looks fine")
+    git(claim, "update-ref", "refs/heads/main", git(wt, "rev-parse", "HEAD"))
+    (claim / "tests/test_store.py").unlink()
+    (claim / "src/streak/store.py").write_text("def add(): ...\n")
+    git(claim, "merge", "-q", "--no-edit", "main")
+    git(claim, "add", "-A")
+    git(claim, "commit", "-qm", "work")
+    code, out = run_json(capsys, "gate", git(claim, "branch", "--show-current"), str(repo), "--no-verify")
+    assert code == 7 and out["error"]["code"] == "base_untrusted", out
+
+
+def test_gate_in_a_fresh_clone_has_no_record_to_guard_with(repo: Path, tmp_path: Path, capsys,  # noqa: F811
+                                                            monkeypatch):
+    """CI: a fresh clone has no trust record, and the checkout action writes config, so the guards stay out of the
+    way."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    clone = tmp_path / "ci"
+    git(tmp_path, "clone", "-q", str(repo), str(clone))
+    git(clone, "checkout", "-q", "-b", "its/T-2.1-store")
+    (clone / "src/streak/store.py").write_text("def add(a, b):\n    return a + b\n")
+    git(clone, "add", "-A")
+    git(clone, "commit", "-qm", "store [T-2.1]")
+    git(clone, "config", "includeIf.gitdir:/x/.path", "/tmp/creds")  # as actions/checkout writes its credentials
+    code, out = run_json(capsys, "gate", "HEAD", str(clone), "--no-verify")
+    assert out.get("error", {}).get("code") not in ("repo_config_changed", "base_untrusted"), out
