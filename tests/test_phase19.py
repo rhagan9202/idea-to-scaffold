@@ -185,3 +185,31 @@ def test_gate_in_a_fresh_clone_has_no_record_to_guard_with(repo: Path, tmp_path:
     git(clone, "config", "includeIf.gitdir:/x/.path", "/tmp/creds")  # as actions/checkout writes its credentials
     code, out = run_json(capsys, "gate", "HEAD", str(clone), "--no-verify")
     assert out.get("error", {}).get("code") not in ("repo_config_changed", "base_untrusted"), out
+
+
+def test_a_determinism_test_can_fail_and_a_trivial_assertion_is_named():
+    """Round 6 B3: `assert generate(team) == generate(team)` was refused as an assertion that can't fail, with no
+    test or line named."""
+    from idea_to_scaffold import tamper
+
+    honest = ("def test_same_rota_twice():\n    assert generate(team) == generate(team)\n\n\n"
+              "def test_same_with_unittest(self):\n    self.assertEqual(generate(t), generate(t))\n")
+    assert tamper.compare("tests/test_scheduler.py", None, honest) == []
+    trivial = "def test_x():\n    x = 1\n    assert x == x\n"
+    found = tamper.compare("tests/test_scheduler.py", None, trivial)
+    assert found[0]["kind"] == "assertions_weakened" and found[0]["at"] == ["test_x (line 3)"], found
+    assert "test_x (line 3)" in found[0]["message"]
+    js = "test('same', () => {\n  assert.deepEqual(plan(team), plan(team));\n});\n"
+    assert tamper.compare("test/plan.test.js", None, js) == []
+
+
+def test_a_lint_failure_keeps_its_errors_not_its_summary():
+    """Round 6 B6: the retry brief kept the last lines of ruff's output, its summary."""
+    from idea_to_scaffold.ledger import error_lines
+
+    out = ("src/rota/x.py:3:1: F401 [*] `os` imported but unused\n"
+           "src/rota/y.py:9:5: E741 Ambiguous variable name: `l`\nFound 2 errors.\n"
+           "[*] 1 fixable with the `--fix` option.\n")
+    assert error_lines([{"name": "lint", "passed": False, "output": out}], "tests/acceptance/") == [
+        "lint: src/rota/x.py:3:1: F401 [*] `os` imported but unused",
+        "lint: src/rota/y.py:9:5: E741 Ambiguous variable name: `l`"]

@@ -38,7 +38,10 @@ FAILURES = ("check_failed", "gate_error", "no_fork_point", "test_changes", "depe
             "no_changes")  # the outcomes of `done`, `land` and `gate` that end an attempt at the item
 KEPT_TESTS = 20
 KEPT_MESSAGES = 10
-KEPT_ERROR_LINES = 5  # the last lines of a check's output, when it wrote no test report
+KEPT_ERROR_LINES = 5  # lines of a check's output, when it wrote no test report: the first that look like errors
+# (`path:12:5: F401 ...`, `error: ...`, `ValueError: ...`), else the last lines. A linter's summary comes last, so
+# the tail alone was the summary, not the errors (round 6 B6).
+ERROR_LINE_RE = re.compile(r":\d+(:\d+)?:?\s|\berror\b|\w(Error|Exception):|^E\s|\bFAIL(ED)?\b", re.IGNORECASE)
 COMPARABLE = 20  # items a group needs before its rate is compared with another's
 
 
@@ -92,7 +95,7 @@ def record(pkg: Package, item: str, event: str, outcome: str, **fields) -> None:
 def failure_fields(checks: list[dict] | None, findings: list[dict] | None, *, acceptance: str | None = None) -> dict:
     """What a failed attempt records for `its brief --retry`: the failing checks, the failing tests their test
     reports name, the findings' messages, and the first error lines (`errors`): why each failing test failed, from
-    the test report, or the last lines of a check's output when it wrote none (B12: `ENOENT: no such file` says what
+    the test report, or the first error lines of a check's output when it wrote none (B12: `ENOENT: no such file` says what
     "verify failed" doesn't). Nothing from the held-out tests in `acceptance` (the folder) goes in `errors`: their
     messages hold the expected values."""
     failing = [c for c in checks or [] if not c.get("passed")]
@@ -118,8 +121,9 @@ def error_lines(failing: list[dict], acceptance: str | None) -> list[str]:
         output = str(check.get("output") or "")
         if folder and folder.strip("/") in output:  # it ran held-out tests, and can't be told apart from them
             continue
-        tail = [ln.strip() for ln in output.splitlines() if ln.strip()][-KEPT_ERROR_LINES:]
-        out += [f"{check['name']}: {ln[:200]}" for ln in tail]
+        lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+        picked = [ln for ln in lines if ERROR_LINE_RE.search(ln)][:KEPT_ERROR_LINES] or lines[-KEPT_ERROR_LINES:]
+        out += [f"{check['name']}: {ln[:200]}" for ln in picked]
     return out[:KEPT_MESSAGES]
 
 

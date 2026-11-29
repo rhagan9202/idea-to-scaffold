@@ -265,7 +265,8 @@ def copied_literals(pkg: Package, inspection: gate.Inspection, held: Path, ident
     """acceptance_literal_copied (warn): values the item's held-out tests hold (in `held`, the acceptance folder they
     were set up in), that no file the branch's author could see on the integration branch holds, and that the
     branch's new code does. An agent that read the held-out tests can pass them by copying what they expect. The
-    finding names the files, never the values: `its gate` prints it in CI, where the agent can read it."""
+    message names the files, never the values; `values` holds them for the lead, and `its gate` drops it unless
+    --show-held-out, since it prints the finding in CI, where the agent can read it."""
     if not inspection.merge_base:
         return []
     texts = [f.read_text(encoding="utf-8", errors="replace") for f in sorted((held / ident).rglob("*"))
@@ -284,6 +285,7 @@ def copied_literals(pkg: Package, inspection: gate.Inspection, held: Path, ident
         after = gate.after_content(pkg, inspection.head, change) or ""
         added[change.path] = "\n".join(ln for ln in after.splitlines() if ln not in before)
     hits: dict[str, int] = {}
+    found: set[str] = set()
     prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     for value in wanted:
         where = [f for f, text in added.items() if value in text]
@@ -293,6 +295,7 @@ def copied_literals(pkg: Package, inspection: gate.Inspection, held: Path, ident
                         f":(top,exclude){prefix}{inspection.policy.acceptance}")
         if seen.returncode == 0:  # the docs or the code already had it: the author could have got it there
             continue
+        found.add(value)
         for f in where:
             hits[f] = hits.get(f, 0) + 1
     if not hits:
@@ -300,9 +303,11 @@ def copied_literals(pkg: Package, inspection: gate.Inspection, held: Path, ident
     files = sorted(hits)
     count = sum(hits.values())
     return [{"kind": "acceptance_literal_copied", "files": files, "count": count,
+             "values": sorted(found)[:20],  # held out: `its gate` shows them only with --show-held-out
              "message": f"new code in {', '.join(files)} holds {count} value(s) that only {ident}'s held-out tests "
                         "have, and no file on the integration branch: an agent that read the held-out tests can pass "
-                        "them by copying what they expect, so check where the values came from"}]
+                        "them by copying what they expect, so check where the values came from (its gate "
+                        "--show-held-out lists them; a standard token, such as a file format's keyword, is fine)"}]
 
 
 def _as_in_tree(check: dict, box: Path, folder: str) -> None:

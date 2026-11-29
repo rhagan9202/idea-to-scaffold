@@ -218,6 +218,9 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
     except (OSError, gitx.GitError):
         pass
     if not show_held_out:
+        for key in ("findings", "warnings"):
+            out[key] = [{k: v for k, v in f.items() if k != "values"} if f.get("kind") == "acceptance_literal_copied"
+                        else f for f in out.get(key) or []]
         folder = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip() + inspection.policy.acceptance
         acceptance = inspection.policy.acceptance
         out["checks"] = [heldout.redacted(c, folder, acceptance) if heldout.shows_held_out(c, folder, acceptance)
