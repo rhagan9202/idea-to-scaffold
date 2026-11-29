@@ -270,8 +270,8 @@ def _rules(item, policy: gate.Policy, checks: list[dict], held: list[str], revie
              "refused." if touches else
              "The item lists no files: keep the change to what it needs, and say which files you changed.",
              "Don't delete, skip, disable or weaken a test, and don't change the test configuration, package.yaml, "
-             "the item's Verify, other backlog items, or agent instructions and settings (AGENTS.md, CLAUDE.md, "
-             ".claude/, .codex/). The gate refuses a branch that does."]
+             "the item's Verify, other backlog items, the planning docs, or agent instructions and settings "
+             "(AGENTS.md, CLAUDE.md, .claude/, .codex/). The gate refuses a branch that does."]
     if policy.mode("tests_pass_on_parent") != "off":
         rules.append("Each test you add or change has to fail on the code you started from: a test that already "
                      "passes there shows nothing" + (" (the gate refuses it)." if policy.mode("tests_pass_on_parent")
@@ -308,7 +308,9 @@ def _finish(ident: str, item) -> list[str]:
         "Stop and say so if a test, the Verify command or a requirement looks wrong, if they contradict each other, "
         "or if the item can't be done as written. That is a good outcome, not a failure: the lead would rather know "
         "than get a branch that passes. Say what you found and why in the pull request (or run `its block "
-        f"{ident} --reason \"...\"`), and never make a test pass in a way the requirement doesn't call for.",
+        f"{ident} --reason \"...\"`), and never make a test pass in a way the requirement doesn't call for. A "
+        "requirement that needs clarifying is the same: say what it should say, and the lead changes the planning "
+        "docs; the branch doesn't.",
         "",
         "## When you finish",
         f"- Commit on a branch named with the item's ID, such as `<your-prefix>/{slug}`, and put `[{ident}]` in the "

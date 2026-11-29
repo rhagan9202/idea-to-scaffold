@@ -2,6 +2,8 @@ node_modules/
 coverage/
 .npm/
 *.log
+# a .log fixture under tests/ is still committed (an item's tests read it in land's clean checkout)
+!tests/**/*.log
 # local secrets; a .env fixture under tests/ is still committed
 .env
 !tests/**/.env

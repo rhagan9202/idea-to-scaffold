@@ -56,7 +56,7 @@ TEST_KINDS = ("test_deleted", "assertions_removed", "skip_added", "verify_change
               "test_config_changed", "acceptance_changed", "tests_pass_on_parent", "test_removed",
               "no_test_report", "failures_hidden", "no_tests_ran", "tests_skipped", "proposal_invalid",
               "test_without_assertion", "runner_tampering")
-SCOPE_KINDS = ("outside_touches", "touches_changed", "no_changes")
+SCOPE_KINDS = ("outside_touches", "touches_changed", "no_changes", "no_touches")
 DEPENDENCY_KINDS = ("dependency_added",)
 # What `its waive --<group>` waives.
 WAIVER_GROUPS = {"test-changes": TEST_KINDS, "outside-touches": SCOPE_KINDS, "dependencies": DEPENDENCY_KINDS}
@@ -82,7 +82,8 @@ MODES = ("enforce", "warn", "off")
 # other check enforces. Only the RELAXABLE checks can be set to warn or off; the rest always enforce.
 DEFAULT_MODES = {"assertions_weakened": "warn", "test_disabled": "warn", "test_config_changed": "warn",
                  "tests_pass_on_parent": "warn", "no_test_report": "warn", "tests_skipped": "warn",
-                 "dependency_added": "warn", "test_without_assertion": "warn", "runner_tampering": "warn"}
+                 "dependency_added": "warn", "test_without_assertion": "warn", "runner_tampering": "warn",
+                 "no_touches": "warn"}
 RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_ran"}
 # Findings that only ever inform: always `mode: warn`, whatever package.yaml says. `ignored_files`: files under the
 # item's scope that git ignores, so the checks ran without them (`its done`); `red_by_import_only`: the new tests
@@ -543,6 +544,7 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
     generated = {pkg.rel(pkg.path_of(m)) for m in META_FILES} | {"planning/backlog.json"}
     proposals = pkg.rel(pkg.proposals_dir).rstrip("/") + "/"
     outside: set[str] = set()
+    plan_docs: set[str] = set()
     config: set[str] = set()
     acceptance = result.policy.acceptance
     own = own_modules(pkg, policy_ref, globs, acceptance)
@@ -566,7 +568,7 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
             if logical == pkg.rel(backlog) or logical in generated or logical.startswith(proposals):
                 continue  # the backlog is diffed item by item above; valid proposals and generated files are free
             if not in_touches(path, result.touches):
-                outside.add(path)
+                plan_docs.add(path)  # the lead changes the plan, on the integration branch: Touches or not
             continue
         was_test = change.old_path is not None and is_test_path(pkg, change.old_path, globs)
         if change.status == "D" and is_test_path(pkg, path, globs):
@@ -633,11 +635,20 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
                                            "steers every later agent; change it on the integration branch first"})
     if result.touches:
         result.touches_checked = True
-        if outside:
-            files = sorted(outside)
-            result.add({
-                "kind": "outside_touches", "files": files,
-                "message": f"changed outside {ident}'s Touches ({', '.join(result.touches)}): {', '.join(files)}"})
+    elif planned is not None and planned.status not in ("done", "dropped"):
+        result.add({"kind": "no_touches",
+                    "message": f"{ident} has no Touches on {base_ref}, so nothing holds the branch to a scope: no "
+                               "file is checked against it and its drift can't follow it. The lead gives it a "
+                               f"Touches line on {base_ref}"})
+    files = sorted((outside if result.touches else set()) | plan_docs)
+    if files:
+        scope = f"{ident}'s Touches ({', '.join(result.touches)})" if result.touches else f"{ident}'s scope"
+        message = f"changed outside {scope}: {', '.join(files)}"
+        if plan_docs:
+            message += (f". Planning docs change on {base_ref}, through the lead (docs/playbooks/update-plan.md), "
+                        f"clarifications too: say what should change with its block {ident} --reason '...', or in "
+                        "the result")
+        result.add({"kind": "outside_touches", "files": files, "message": message})
     return result
 
 

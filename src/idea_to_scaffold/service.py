@@ -11,13 +11,14 @@ Progress callbacks (`on_check`, `on_item`) are the caller's: the CLI passes ones
 from __future__ import annotations
 
 import functools
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import claims as cl
-from . import edits, store, trust
+from . import edits, gitx, store, trust
 from .audit import gate_audit as audit_gate
 from .backlog import BacklogError, load_backlog
 from .checks import failure_report  # noqa: F401 - text the CLI shares with the Stop hook
@@ -50,7 +51,14 @@ from .landing import land as land_claims
 from .ledger import stats as ledger_stats
 from .linker import link_package
 from .mirror import write_backlog_json
-from .package import BACKLOG_STATUSES, PROFILES, Package, PackageError, new_package  # noqa: F401 - the CLI's choices
+from .package import (  # noqa: F401 - the CLI's choices
+    BACKLOG_STATUSES,
+    PROFILES,
+    STACKS,
+    Package,
+    PackageError,
+    new_package,
+)
 from .pr_gate import exit_code as gate_exit
 from .pr_gate import gate_ref
 from .renumber import renumber as renumber_items
@@ -109,21 +117,61 @@ def package(where: str | Path) -> Package:
         raise WorkError("no_package", str(exc)) from exc
 
 
-def commit_planning(pkg: Package, payload: dict, message: str, commit: bool) -> dict:
-    """Commit the planning folder when asked (`--commit`, or by default for promote and renumber). A commit made in
-    the lead's checkout of the integration branch is recorded as trusted (`trust.py`), so land doesn't take it for
-    an agent's."""
+def planning_state(pkg: Package) -> dict[str, str] | None:
+    """The planning folder's uncommitted files (repository-relative), each with a digest of what the working tree
+    holds: taken before a command edits the folder, so that its commit leaves out what was uncommitted already
+    (round 5's G11: promote folded a person's requirements edit into "Schedule T-1.14"). None outside git."""
+    if not cl.in_git(pkg.root):
+        return None
+    top = cl.toplevel(pkg.root)
+    proc = gitx.run(top, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", str(pkg.planning_dir))
+    if proc.returncode != 0:
+        return None
+    fields = proc.stdout.split("\0")
+    out: dict[str, str] = {}
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        path = entry[3:]
+        if entry[0] in "RC":
+            i += 1  # the old path follows a rename
+        try:
+            out[path] = hashlib.sha256((top / path).read_bytes()).hexdigest()
+        except OSError:
+            out[path] = "deleted"
+    return out
+
+
+def commit_planning(pkg: Package, payload: dict, message: str, commit: bool,
+                    before: dict[str, str] | None = None) -> dict:
+    """Commit the planning folder when asked (`--commit`, or by default for promote and renumber). With `before`
+    (`planning_state` taken before the command ran), only the files the command changed are committed; files that
+    were uncommitted already and that it didn't touch are left as they are (`left_uncommitted`), and a file it
+    changed on top of someone's uncommitted edit is named (`committed_with_edits`). A commit made in the lead's
+    checkout of the integration branch is recorded as trusted (`trust.py`), so land doesn't take it for an agent's."""
     if not commit or payload.get("dry_run") or not cl.in_git(pkg.root):
         return payload
-    folder = str(pkg.planning_dir)
-    cl.git(pkg.root, "add", "--all", "--", folder)
-    staged = cl.git(pkg.root, "diff", "--cached", "--name-only", "--", folder, check=False)
+    top = cl.toplevel(pkg.root)
+    if before is None:
+        paths = [str(pkg.planning_dir)]
+    else:
+        now = planning_state(pkg) or {}
+        paths = [p for p, digest in now.items() if before.get(p) != digest]
+        payload["left_uncommitted"] = sorted(p for p in now if p not in paths)
+        payload["committed_with_edits"] = sorted(p for p in paths if p in before)
+        if not paths:
+            return payload
+    cl.git(top, "add", "--all", "--", *paths)
+    staged = cl.git(top, "diff", "--cached", "--name-only", "--", *paths, check=False)
     if staged:
-        before = cl.git(pkg.root, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
-        cl.git(pkg.root, "commit", "--quiet", "-m", message, "--", folder)
+        head = cl.git(pkg.root, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
+        cl.git(top, "commit", "--quiet", "-m", message, "--", *paths)
         payload["committed"] = cl.git(pkg.root, "rev-parse", "--short", "HEAD")
         if on_base_checkout(pkg):
-            trust.record(pkg.root, integration_branch(pkg), "HEAD", after=before or None, remote=remote_of(pkg))
+            trust.record(pkg.root, integration_branch(pkg), "HEAD", after=head or None, remote=remote_of(pkg))
     return payload
 
 
@@ -146,12 +194,12 @@ def _claim_checkout(pkg: Package) -> bool:
 # --- planning -------------------------------------------------------------------------------------------------------
 
 @_service
-def new(dest: str | Path, profile: str) -> Outcome:
+def new(dest: str | Path, profile: str, stack: str = "python") -> Outcome:
     dest = Path(dest)
     if dest.exists() and any(dest.iterdir()):
         raise WorkError("not_empty", f"{dest} exists and is not empty")
-    new_package(dest, profile)
-    return Outcome({"schema": SCHEMA, "ok": True, "path": str(dest), "profile": profile})
+    new_package(dest, profile, stack)
+    return Outcome({"schema": SCHEMA, "ok": True, "path": str(dest), "profile": profile, "stack": stack})
 
 
 @_service
@@ -216,26 +264,29 @@ def propose(where: str | Path, title: str, **fields: str | None) -> Outcome:
     return Outcome(edits.propose(package(where), title, **fields))
 
 
-def _edited(pkg: Package, payload: dict, commit: bool) -> Outcome:
+def _edited(pkg: Package, edit: Callable[[], dict], commit: bool) -> Outcome:
+    before = planning_state(pkg) if commit else None
+    payload = edit()
     what = {"todo": "Schedule", "blocked": "Block", "dropped": "Drop"}.get(payload.get("status"), "Set status of")
-    return Outcome(commit_planning(pkg, payload, f"{what} {payload['id']}", commit))
+    return Outcome(commit_planning(pkg, payload, f"{what} {payload['id']}", commit, before))
 
 
 @_service
 def promote(where: str | Path, ident: str, *, force: bool = False, allow_incomplete: bool = False,
             commit: bool = True) -> Outcome:
     pkg = package(where)
-    return _edited(pkg, edits.promote(pkg, ident, force=force, allow_incomplete=allow_incomplete), commit)
+    return _edited(pkg, lambda: edits.promote(pkg, ident, force=force, allow_incomplete=allow_incomplete), commit)
 
 
 @_service
 def renumber(where: str | Path, ids: list[str] | None = None, *, dry_run: bool = False, force: bool = False,
              commit: bool = True) -> Outcome:
     pkg = package(where)
+    before = planning_state(pkg) if commit and not dry_run else None
     payload = renumber_items(pkg, ids or None, dry_run=dry_run, force=force)
     if payload["renumbered"]:
         commit_planning(pkg, payload, "Renumber " + ", ".join(f"{r['from']} as {r['to']}" for r in payload["renumbered"]),
-                        commit)
+                        commit, before)
     return Outcome(payload)
 
 
@@ -327,26 +378,26 @@ def done(where: str | Path, ident: str | None, *, result: str | None = None, ver
 @_service
 def block(where: str | Path, ident: str, reason: str, *, commit: bool = False) -> Outcome:
     pkg = package(where)
-    return _edited(pkg, edits.block(pkg, ident, reason), commit)
+    return _edited(pkg, lambda: edits.block(pkg, ident, reason), commit)
 
 
 @_service
 def unblock(where: str | Path, ident: str, *, commit: bool = False) -> Outcome:
     pkg = package(where)
-    return _edited(pkg, edits.unblock(pkg, ident), commit)
+    return _edited(pkg, lambda: edits.unblock(pkg, ident), commit)
 
 
 @_service
 def drop(where: str | Path, ident: str, reason: str | None = None, *, commit: bool = False) -> Outcome:
     pkg = package(where)
-    return _edited(pkg, edits.drop(pkg, ident, reason), commit)
+    return _edited(pkg, lambda: edits.drop(pkg, ident, reason), commit)
 
 
 @_service
 def set_status(where: str | Path, ident: str, status: str, *, reason: str | None = None,
                commit: bool = False) -> Outcome:
     pkg = package(where)
-    return _edited(pkg, edits.set_item_status(pkg, ident, status, reason=reason), commit)
+    return _edited(pkg, lambda: edits.set_item_status(pkg, ident, status, reason=reason), commit)
 
 
 # --- lead -----------------------------------------------------------------------------------------------------------
@@ -475,6 +526,7 @@ def verify(where: str | Path, ident: str | None = None, *, drifted: bool = False
     """Re-run a done item's checks and refresh its Verified mark; with `drifted` or `every`, each such item in turn,
     carrying on past failures (exit 5 if any failed)."""
     pkg = package(where)
+    before = planning_state(pkg) if commit else None
     if drifted or every:
         if drifted:  # what drift --check fails on: changed since verified, or never verified
             report = drift_payload(pkg)
@@ -488,12 +540,12 @@ def verify(where: str | Path, ident: str | None = None, *, drifted: bool = False
                                          + ", ".join(f["id"] for f in failed), EXIT_CHECK_FAILED,
                                          {"failed": [f["id"] for f in failed]}).to_dict()["error"]
         if verified:
-            commit_planning(pkg, payload, "Re-verify " + ", ".join(v["id"] for v in verified), commit)
+            commit_planning(pkg, payload, "Re-verify " + ", ".join(v["id"] for v in verified), commit, before)
         return Outcome(payload, EXIT_CHECK_FAILED if failed else EXIT_OK, {"ids": ids})
     if ident is None:
         raise WorkError("usage", "name the item to verify, or pass --drifted or --all", EXIT_USAGE)
     payload = verify_item(pkg, ident, on_check=on_check)
-    return Outcome(commit_planning(pkg, payload, f"Re-verify {payload['id']}", commit))
+    return Outcome(commit_planning(pkg, payload, f"Re-verify {payload['id']}", commit, before))
 
 
 @_service

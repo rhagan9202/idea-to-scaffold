@@ -155,6 +155,8 @@ def js_mutants(path: str, text: str, rows: set[int]) -> list[Mutant]:
         if row > len(lines):
             continue
         line = lines[row - 1]
+        if row == 1 and line.startswith("#!"):
+            continue  # a hashbang (`#!/usr/bin/env node`): node skips it, so a change there changes nothing
         code = _mask(line.rstrip("\n"))
         if code.lstrip().startswith(("import ", "export {", "*", "/*")):
             continue

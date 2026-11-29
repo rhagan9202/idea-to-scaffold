@@ -118,8 +118,8 @@ def test_new_scaffolds_turn_the_strength_check_on(repo: Path):  # noqa: F811
     from idea_to_scaffold.package import Package
     text = (repo / "docs/planning/package.yaml").read_text()
     assert "  mutation: off\n" in text  # the fixture turned it off; a scaffold writes warn
-    from idea_to_scaffold.scaffold import GATE_BLOCK
-    assert "  mutation: warn\n  mutation_timeout: 120\n" in GATE_BLOCK
+    from idea_to_scaffold.scaffold import gate_block
+    assert "  mutation: warn\n  mutation_timeout: 120\n" in gate_block(Package.load(repo))
     policy = gate.Policy.of({"gate": {"mutation": "warn", "mutation_timeout": 30, "max_candidates": 2}}, "x")
     assert (policy.mutation, policy.mutation_timeout, policy.max_candidates) == ("warn", 30.0, 2)
     assert gate.Policy.of({}, "x").mutation == "off" and gate.Policy.of({}, "x").max_candidates == 3

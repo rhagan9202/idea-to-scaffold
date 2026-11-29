@@ -25,6 +25,7 @@ from .backlog import (
     remove_field,
     set_field,
     set_status,
+    split_outside_braces,
 )
 from .contract import SCHEMA, WorkError
 from .gate import WAIVER_FIELD, WAIVER_GROUPS, Waiver
@@ -50,6 +51,23 @@ def _slug(text: str) -> str:
 
 def _clean(value: str | None) -> str:
     return (value or "").replace("\n", " ").strip()
+
+
+def _command(value: str | None) -> str:
+    """A Verify value as `its done` runs it: one command in backticks (B3). A `manual:` note, or a value that has
+    backticks already, is kept as it was given."""
+    value = _clean(value)
+    if not value or value.lower().startswith("manual") or "`" in value:
+        return value
+    return f"`{value}`"
+
+
+def _paths(value: str | None) -> str:
+    """A Touches value with each path in backticks, as the backlog writes them."""
+    value = _clean(value)
+    if not value or value.lower() in NO_VALUE or "`" in value:
+        return value
+    return ", ".join(f"`{p.strip()}`" for p in split_outside_braces(value) if p.strip())
 
 
 def propose(
@@ -89,8 +107,8 @@ def propose(
         ("Depends on", _clean(depends_on) or "—"),
         ("Do", _clean(do)),
         ("Done when", _clean(done_when)),
-        ("Verify", _clean(verify)),
-        ("Touches", _clean(touches)),
+        ("Verify", _command(verify)),
+        ("Touches", _paths(touches)),
     ]
     body = f"### {ident} — {title}\n" + "".join(f"- **{k}:** {v}".rstrip() + "\n" for k, v in fields)
     try:

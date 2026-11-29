@@ -97,14 +97,42 @@ LITE_DROPPED = ["planning/02-features.md", "planning/04-architecture.md", "plann
                 "planning/06-project-plan.md"]
 
 
-def new_package(dest: Path, profile: str = "lite") -> None:
-    """Copy the blank package into `dest`. The lite profile drops the optional docs and swaps in lighter templates."""
+STACKS = ("python", "node")  # what `its new --stack` can fill in: the stacks `its scaffold` has a skeleton for
+# The template's stack lines for each stack but python, which the template has already.
+STACK_FIELDS = {"node": {"language": "node", "runtime": "22", "package_manager": "npm", "test": "node:test",
+                         "lint": ""}}
+COMMAND_NOTES = {
+    ("node", "test"): "the skeleton's test script leaves the held-out folder out",
+    ("node", "lint"): "the node skeleton has no linter: the item that adds one sets this (npm run lint)",
+    ("node", "acceptance"): "the held-out tests: its land and its gate run them",
+}
+
+
+def new_package(dest: Path, profile: str = "lite", stack: str = "python") -> None:
+    """Copy the blank package into `dest`. The lite profile drops the optional docs and swaps in lighter templates.
+    `stack` fills in package.yaml's stack and commands with what that stack's skeleton works with."""
     shutil.copytree(blank_package_dir(), dest, dirs_exist_ok=True)
-    if profile != "lite":
-        return
-    for rel in LITE_DROPPED:
-        (dest / rel).unlink()
-    shutil.copytree(lite_overlay_dir(), dest, dirs_exist_ok=True)
+    if profile == "lite":
+        for rel in LITE_DROPPED:
+            (dest / rel).unlink()
+        shutil.copytree(lite_overlay_dir(), dest, dirs_exist_ok=True)
+    if stack in STACK_FIELDS:
+        _fill_stack(dest / "package.yaml", stack)
+
+
+def _fill_stack(manifest: Path, stack: str) -> None:
+    from .stacks import stack_commands
+    text = manifest.read_text(encoding="utf-8")
+    for key, value in STACK_FIELDS[stack].items():
+        text = re.sub(rf'(?m)^(  {key}: )"[^"\n]*"', lambda m, v=value: f'{m.group(1)}"{v}"', text, count=1)
+    head, sep, rest = text.partition("\ncommands:\n")
+    body, end, tail = rest.partition("\n\n")
+    lines = []
+    for name, command in [*stack_commands(stack).items(), ("run", "")]:
+        quoted = f"'{command}'" if '"' in command else f'"{command}"'
+        note = COMMAND_NOTES.get((stack, name))
+        lines.append(f"  {name}: {quoted}" + (f"   # {note}" if note else ""))
+    manifest.write_text(head + sep + "\n".join(lines) + end + tail, encoding="utf-8", newline="\n")
 
 
 def parse_front_matter(text: str) -> tuple[dict[str, Any], str]:

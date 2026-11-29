@@ -29,6 +29,18 @@ A lite plan is the idea, the vision, the requirements and the backlog:
 - **Diagrams** use fenced `mermaid` blocks. **Wireframes** use ASCII sketches in `text` blocks.
 - Every file starts with YAML front matter: `id`, `title`, `status` (draft | review | approved), `version`, `updated` (YYYY-MM-DD), `depends_on`.
 
+## Stacks
+`its scaffold` writes a skeleton for two stacks. For them, use these commands as they are; any other stack gets an empty `src/` and `tests/`, and the commands you write.
+
+| `stack.language` | setup | test | lint | acceptance | an item's Verify |
+| --- | --- | --- | --- | --- | --- |
+| `python` | `uv sync` | `uv run pytest` | `uv run ruff check .` | `uv run pytest tests/acceptance` | `` `uv run pytest tests/test_store.py` `` |
+| `node` | `npm install` | `npm test` | `true` | `node --test "tests/acceptance/**/*.test.js"` | `` `node --test tests/store.test.js` `` |
+
+- The node skeleton's `package.json` has one script, `test`, and no linter. Name another script in `commands` (`npm run lint`) only if an item adds it, with `package.json` in its Touches; it fails on main until that item lands. Otherwise keep `lint: "true"`.
+- `node --test` takes files or quoted globs, never a folder: `node --test tests/acceptance/` fails.
+- `acceptance` runs the held-out tests, which a person writes in `tests/acceptance/<item ID>/` and agents never see. The test command leaves that folder out; never point it there.
+
 ## Output format (important)
 Whenever you write or revise an artifact, output the **whole file**, wrapped exactly like this so it can be extracted automatically:
 

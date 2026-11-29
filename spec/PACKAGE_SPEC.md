@@ -94,7 +94,7 @@ project:
   license: "MIT"                   # optional
 
 stack:                             # what the scaffolder sets up
-  language: "python"               # python has a skeleton; anything else gets the generic one, with a warning
+  language: "python"               # python and node (or javascript) have a skeleton; anything else gets the generic one
   runtime: "3.12"
   framework: "fastapi"             # optional
   package_manager: "uv"            # optional
@@ -107,7 +107,7 @@ agents:                            # which adapter files to generate
   - copilot
   - cursor
 
-commands:                          # copied into AGENTS.md so agents can verify work
+commands:                          # copied into AGENTS.md so agents can verify work; `its new --stack` writes the skeleton's
   setup: "uv sync"
   test: "uv run pytest"
   lint: "uv run ruff check ."
@@ -140,6 +140,7 @@ gate:                              # optional; the done gate's settings (workflo
   stale_days: 3                    # `its status` calls a claim with no commit for this long stale (default 3)
   checks:                          # the mode of the checks that can be relaxed (workflow spec section 17); `its scaffold`
     tests_pass_on_parent: enforce  # writes enforce for each warn-first check. enforce, warn or off
+    no_touches: enforce            # an open item with no Touches: validate fails, start, done, land and gate refuse it
   env: ["DATABASE_URL"]            # variables the checks get beyond the allow-list (workflow spec section 17)
   timeout: 1200                    # seconds a check may run before its process tree is killed (default 1200)
 launch:                            # optional; the unattended commands `its start` prints (workflow spec section 17)
@@ -149,6 +150,17 @@ its_source: "git+https://...@<ref>"  # optional; where scaffolded CI installs `i
 
 Only `spec_version`, `project.name`, `project.slug`, `project.summary` and
 `stack.language` are required. Unknown keys are preserved and ignored.
+
+The commands each skeleton works with, as `its new --stack` writes them (`stacks.py`):
+
+| Stack | setup | test | lint | acceptance |
+| ----- | ----- | ---- | ---- | ---------- |
+| `python` | `uv sync` | `uv run pytest` (the skeleton's `addopts` leaves the held-out folder out) | `uv run ruff check .` | `uv run pytest tests/acceptance` |
+| `node` | `npm install` | `npm test` (the skeleton's only script; it leaves the held-out folder out) | `true` (no linter yet: the item that adds one sets `npm run lint`) | `node --test "tests/acceptance/**/*.test.js"` |
+
+`node --test` takes files or globs, never a folder: `node --test tests/acceptance/`
+fails whatever the folder holds. Quote a glob, so node expands it and not the
+shell, whose `**` matches one folder only.
 
 ---
 
@@ -339,6 +351,18 @@ A package is **valid** when:
   warning in `its validate` and a failure in `its link --check`.
 - `AGENTS.md` contains the eight required section headings. Its prose
   over the 4,000-character budget (section 5) is a warning.
+- Every open (`todo`, `in-progress`, `blocked`) item has a `Touches` line. One
+  without is a warning, and an error when `gate.checks.no_touches` is
+  `enforce` (a new scaffold sets that once every open item has one).
+
+`its validate` also warns about commands and items that read well in the plan
+but fail once the checks run (`fit.py`), each with what works instead:
+`node --test` given a folder or an unquoted `**`; `commands.test` that also runs
+the held-out folder; a command that runs `npm run <script>` (or `npm test`) that
+package.json doesn't define (in a planning package, the node skeleton's
+package.json has only `test`); no `commands.acceptance`; a Verify that isn't one
+command in backticks; and, in a scaffolded repository, a `Touches` path that git
+ignores. `its scaffold` prints the same warnings.
 
 A package is **ready to scaffold** when it is valid and `01-vision`,
 `02-features` and `03-requirements` are `approved` (in the lite profile, only
@@ -405,8 +429,8 @@ list, so there is one place to look and one place to update.
 | Satisfies | yes, unless `proposed` or `dropped` | `FR-`/`NFR-` IDs |
 | Depends on | no (`—`) | other backlog items (`T-` IDs only) |
 | Do / Done when | Done when expected for open items | prose |
-| Verify | no | a command in backticks, a test ID, or `manual: ...`; how to check the item is done |
-| Touches | no | comma-separated paths or globs relative to the repo root; used to keep parallel items apart |
+| Verify | expected for open items | one command in backticks that runs the item's tests, or `manual: ...`; `its done` runs it (without one, only the test and lint commands run) |
+| Touches | yes for open items (section 8) | comma-separated paths or globs relative to the repo root, tests and fixtures included: the item's scope. The gate refuses changes outside it, and items whose Touches overlap don't run at once |
 | Kind | no | `test-only` for an item that only adds tests for behaviour that already exists: red on parent is skipped for it (workflow spec section 17) |
 | Risk | no | `low`, `normal` (the default) or `high`: a `high` item lands only with an approving review of exactly what merges (workflow spec section 17); `its validate` warns on any other value |
 | Verified | written by `its done` and `its verify` | the date the checks passed, the integration-branch commit the work was built on, and a hash of its Touches files (`2026-11-27, base 1a2b3c4d5e, tree 0a1b2c3d4e5f`) |
@@ -422,12 +446,15 @@ Each field is one line (`- **Name:** value`). An empty field is empty; it never 
 - Agents may change the `Status` of the item they work on, in the same commit
   as the work, and may add items with `Status: proposed`. `its start` and
   `its done` make those changes (workflow spec, section 16); editing the field by hand is
-  equivalent. A clarification that adds, removes or renames no ID and changes
-  no scope may go in with the work (bump the doc's `version`, add a
-  `Plan: <doc> — <change>` line to the commit). Any other planning change goes
-  through the `update-plan` playbook.
+  equivalent. Every other planning change, a clarification included, is the
+  lead's, on the integration branch: an agent working an item asks with
+  `its block <ID> --reason "..."`, and the lead edits the doc there (the
+  `update-plan` playbook). The gate refuses an item's branch that changes a
+  planning doc its Touches don't name (round 5's B6: the light path that let a
+  clarification go in with the work is gone, so the docs and the gate agree).
 - Item IDs follow `T-<milestone>.<n>` at creation; they are not renumbered if
-  an item moves milestone.
+  an item moves milestone. A plan with no milestones (lite) numbers items
+  `T-1.<n>`.
 - An agent proposing an item on a branch uses a placeholder ID,
   `T-new-<short-name>` (lowercase letters, digits and hyphens), instead of
   picking the next number, so parallel branches never collide. Placeholders are
