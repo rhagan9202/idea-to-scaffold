@@ -288,6 +288,16 @@ def folder_files(root: Path, folder: str, ref: str = "HEAD") -> dict[str, str]:
     return out
 
 
+def clear(tree: Path, folder: str) -> None:
+    """Remove what isn't committed from the acceptance folder of the throwaway worktree `tree`: store files written
+    for an earlier check, and the caches its run left. A worktree moved to another commit (land's check of the
+    integration branch on its own) keeps untracked files, so without this an item's own held-out tests, written for
+    the merged result, ran again on the base and failed there as if the base were broken (round 6 B1)."""
+    proc = gitx.run(tree, "clean", "-ffdxq", "--", f":(top){folder}")
+    if proc.returncode != 0:
+        raise gitx.GitError(f"couldn't clear the held-out folder of {tree}: {proc.stderr.strip()}")
+
+
 def view(tree: Path, folder: str, done: set[str], *, store: bool = True, black_box: Path | None = None) -> dict | None:
     """Set up the held-out tests in the throwaway worktree `tree` for the items in `done`: the folders of items that
     aren't done are left out (`show_for`), and the store's files for done items are written into the acceptance
@@ -295,6 +305,7 @@ def view(tree: Path, folder: str, done: set[str], *, store: bool = True, black_b
     keeps none of the items' tests, so nothing in the branch (a conftest.py, a plugin it registers) is around them when
     they run.
     Returns what is in and out, or None when there are no held-out tests. Raises gitx.GitError."""
+    clear(tree, folder)
     stored = store_files(tree) if store else {}
     if black_box is not None:
         held = show_for(tree, folder, set())  # no item's tests stay in the tree
