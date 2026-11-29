@@ -2,23 +2,27 @@
 
 The acceptance folder (`tests/acceptance/<ID>/`) is left out of an agent's worktree by `its start --worktree`, but
 a vendor's cloud agent (Copilot, Claude or Codex, on the `its brief` and `its adopt` path) clones the whole
-repository and has it in its checkout. The store keeps an item's held-out tests in a git ref of their own,
-`refs/its/held-out`, that a clone doesn't fetch: its tree is laid out like the acceptance folder (`T-2.1/test_x.py`
-for an item's tests, files outside an item's folder shared). `its land` and `its gate` write the store's files for
+repository and has it in its checkout. The store keeps an item's held-out tests in `refs/its/held-out` of a bare
+repository of its own, in the repository's state folder (phase 20; it was a ref of the repository itself, which every
+linked worktree shares, so an agent in one could `git show` the tests: round 6's H1). Its tree is laid out like the
+acceptance folder (`T-2.1/test_x.py` for an item's tests, files outside an item's folder shared). It is pushed to the
+remote's `refs/its/held-out`, which a clone doesn't fetch. `its land` and `its gate` write the store's files for
 the items done on the merge into the throwaway worktree they check (`heldout.view`), so its tests run the same way
 as the folder's.
 
-- `its heldout add T-2.1 [FILE...]` stores files (by default every file in `tests/acceptance/T-2.1/` on disk) and
-  pushes the store to the remote. Files it stored from the acceptance folder stay on disk for the lead to edit,
-  and are added to `.git/info/exclude`, so they aren't committed by mistake.
+- `its heldout add T-2.1 [FILE...]` stores files (by default every file in `tests/acceptance/T-2.1/` on disk),
+  takes the ones from the acceptance folder off the disk (`--keep` leaves them, excluded from git), and pushes the
+  store to the remote.
+- `its heldout get T-2.1 [FILE...]` writes stored tests back into the acceptance folder, to edit and add again.
 - `its heldout list` shows which items have held-out tests, and where: the store, the folder, or both.
 - `its heldout rm T-2.1 [FILE...]` takes files (or the item's whole folder) out of the store.
 - `its heldout move T-2.1` moves an item's committed folder into the store, in one commit on the integration
   branch. The tests stay in that branch's history, where a clone can still find them: change them, or write the
   next items' tests in the store from the start.
 
-The ref is held out from a clone, not from someone who asks for it: an agent whose token can read the repository can
-fetch `refs/its/held-out` by name. To hold the tests out of its reach too, keep the store in a repository the agent
+The remote's ref is held out from a clone, not from someone who asks for it: an agent whose token can read the
+repository can fetch `refs/its/held-out` by name, and a vendor's cloud agent has such a token. So `its brief` warns
+when the store's remote is the repository's own (`held_out_fetchable`): keep the store in a repository the agent
 can't read (`gate.acceptance_remote`, and in CI the `ITS_HELD_OUT_REPO` variable and `ITS_HELD_OUT_TOKEN` secret).
 """
 from __future__ import annotations
@@ -85,9 +89,12 @@ def _exclude(pkg: Package, patterns: list[str]) -> list[str]:
     return added
 
 
-def add(pkg: Package, ident: str | None, files: list[str], *, shared: bool = False, push: bool = True) -> dict:
+def add(pkg: Package, ident: str | None, files: list[str], *, shared: bool = False, push: bool = True,
+        keep: bool = False) -> dict:
     """`its heldout add`: store `files` as `ident`'s held-out tests (or, with `shared`, as files every item's tests
-    share). With no files, every file in the item's acceptance folder on disk."""
+    share). With no files, every file in the item's acceptance folder on disk. The files stored from the acceptance
+    folder are then taken off the disk, where an agent in a sibling worktree could read them (round 6's H1): `its
+    heldout get` writes them back to edit. `keep` leaves them, excluded from git."""
     _lead(pkg, "add")
     policy = _policy(pkg)
     folder = pkg.root / policy.acceptance
@@ -132,8 +139,56 @@ def add(pkg: Package, ident: str | None, files: list[str], *, shared: bool = Fal
         patterns.append("/" + ((folder / owner).resolve().relative_to(top).as_posix() + "/" if owner
                                else where.relative_to(top).as_posix()))
     excluded = _exclude(pkg, patterns) if patterns else []
+    cleared = [] if keep else _clear(pkg, [p for p in paths if str(p) not in tracked
+                                           and p.resolve().is_relative_to(folder.resolve())], content, folder)
     return {"schema": SCHEMA, "ok": True, "id": ident, "stored": sorted(content), "commit": commit,
-            "changed": commit is not None, "tracked": tracked, "excluded": excluded, **_push(pkg, policy, push)}
+            "changed": commit is not None, "tracked": tracked, "excluded": excluded, "cleared": cleared,
+            "store_path": str(heldout.store_repo(pkg.root)), **_push(pkg, policy, push)}
+
+
+def _clear(pkg: Package, paths: list[Path], content: dict[str, bytes], folder: Path) -> list[str]:
+    """Delete the lead's copies of stored files from the checkout, each only if the store has exactly its content,
+    and the folders that leaves empty. Returns what was deleted, package-relative."""
+    gone = []
+    for path in paths:
+        rel = _store_path(path.resolve(), folder.resolve(), heldout.store_owner(
+            path.resolve().relative_to(folder.resolve()).as_posix()))
+        try:
+            if content.get(rel) == path.read_bytes():
+                path.unlink()
+                gone.append(pkg.rel(path))
+        except OSError:
+            continue
+    for path in sorted({p.parent for p in paths}, key=lambda d: len(d.parts), reverse=True):
+        while path.resolve() != folder.resolve() and path.resolve().is_relative_to(folder.resolve()):
+            try:
+                if any(path.iterdir()):
+                    break
+                path.rmdir()
+            except OSError:
+                break
+            path = path.parent
+    return sorted(gone)
+
+
+def get(pkg: Package, ident: str, files: list[str]) -> dict:
+    """`its heldout get`: write `ident`'s stored tests (or the FILEs named, paths in its folder) back into the
+    acceptance folder, excluded from git, to edit and `its heldout add` again."""
+    _lead(pkg, "get")
+    policy = _policy(pkg)
+    stored = {p: b for p, b in heldout.store_files(pkg.root).items() if heldout.store_owner(p) == ident}
+    if files:
+        wanted = {f"{ident}/{f.strip('/')}" for f in files}
+        stored = {p: b for p, b in stored.items() if any(p == w or p.startswith(w + "/") for w in wanted)}
+    if not stored:
+        raise WorkError("not_found", f"the held-out store has no tests for {ident}" + (
+            f" named {', '.join(files)}" if files else ""), details={"id": ident})
+    folder = pkg.root / policy.acceptance
+    written = heldout.materialize(pkg.root, folder, {ident}, stored, from_store=True)
+    top = Path(cl.toplevel(pkg.root)).resolve()
+    excluded = _exclude(pkg, ["/" + (folder / ident).resolve().relative_to(top).as_posix() + "/"])
+    return {"schema": SCHEMA, "ok": True, "id": ident, "written": [pkg.rel(folder / w) for w in written],
+            "excluded": excluded}
 
 
 def _store_path(path: Path, folder: Path, ident: str | None) -> str:
@@ -166,6 +221,8 @@ def listing(pkg: Package, *, fetch: bool = False) -> dict:
     if not cl.in_git(pkg.root):
         raise WorkError("not_git", "the held-out store is a git ref, so it needs a git repository")
     policy = _policy(pkg)
+    migrated = heldout.migrate(pkg.root, heldout.store_repo(pkg.root, create=True, move=False)) if cl.ref_exists(
+        pkg.root, heldout.STORE_REF) else None
     fetched = heldout.fetch_store(pkg.root, _remote(pkg, policy)) if fetch else None
     prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     base = integration_branch(pkg)
@@ -176,9 +233,10 @@ def listing(pkg: Package, *, fetch: bool = False) -> dict:
     items = [{"id": i, "where": [w for w, on in (("store", i in stored), ("folder", i in in_folder)) if on],
               "files": len(stored.get(i, []))} for i in ids]
     return {"schema": SCHEMA, "ok": True, "store": heldout.has_store(pkg.root), "ref": heldout.STORE_REF,
+            "store_path": str(heldout.store_repo(pkg.root)),
             "fetched": fetched, "source": policy.acceptance_source, "run": policy.acceptance_run,
             "folder": prefix + policy.acceptance, "items": items, "shared": stored.get("", []),
-            "remote": _remote(pkg, policy)}
+            "remote": _remote(pkg, policy), "migrated": migrated}
 
 
 def move(pkg: Package, ident: str, *, push: bool = True) -> dict:
@@ -197,7 +255,7 @@ def move(pkg: Package, ident: str, *, push: bool = True) -> dict:
     if gitx.out(pkg.root, "diff", "--cached", "--name-only", check=False).strip():
         raise WorkError("dirty", "the index has staged changes; commit or unstage them first", details={"id": ident})
     with holding_lock(pkg):
-        content = {p: heldout.store_blob(pkg.root, b) for p, b in files.items()}
+        content = {p: heldout.blob(pkg.root, b) for p, b in files.items()}
         stored = heldout.store_write(pkg.root, content, [], f"its heldout move {ident}: from {folder}/")
         top = cl.toplevel(pkg.root)
         steps = [gitx.run(top, "rm", "-r", "-q", "--cached", "--", folder),

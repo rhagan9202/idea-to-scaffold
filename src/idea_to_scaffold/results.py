@@ -32,6 +32,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from . import gate, gitx
 from .locking import state_dir
 from .package import Package
 
@@ -99,19 +100,41 @@ HOOK_TIMEOUT = 900  # seconds: the test suite runs inside the Stop hook
 LAUNCH_FILES = {"settings": "claude-settings.json", "schema": "result.schema.json"}
 
 
-def claude_settings() -> dict:
+def claude_settings(pkg: Package | None = None) -> dict:
     """The settings file the headless Claude line passes: the Stop hook, and the sandbox, which must start or the
     run stops instead of running unsandboxed (`failIfUnavailable`), with no way for a command to step outside it
-    (`allowUnsandboxedCommands: false`)."""
-    return {
+    (`allowUnsandboxedCommands: false`). With `pkg`, reads are denied where the held-out tests are (`held_out_denials`),
+    which the sandbox applies to the agent's commands as well as to its own file reads."""
+    settings: dict = {
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "its hook stop --headless", "timeout": HOOK_TIMEOUT}]}]},
         "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "failIfUnavailable": True,
                     "allowUnsandboxedCommands": False},
     }
+    denied = held_out_denials(pkg) if pkg is not None else []
+    if denied:
+        settings["permissions"] = {"deny": [f"Read(/{path}/**)" for path in denied]}
+    return settings
 
 
-def _launch_texts() -> dict[str, str]:
-    return {"settings": json.dumps(claude_settings(), indent=2) + "\n",
+def held_out_denials(pkg: Package) -> list[str]:
+    """Where an agent must not read, as absolute POSIX paths: the repository's state folder (the held-out store,
+    the trust record, the ledger) and the lead's acceptance folder in the main checkout. Its worktree is beside the
+    main checkout, and nothing else keeps it out of either (round 6's H1)."""
+    out = []
+    folder = state_dir(pkg.root)
+    if folder is not None:
+        out.append(folder.resolve().as_posix())
+    main = Path(gitx.out(pkg.root, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False).strip()
+                or ".")
+    if main.name == ".git":
+        prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
+        acceptance = gate.Policy.of(pkg.manifest or {}, "working tree").acceptance
+        out.append((main.parent / prefix / acceptance).resolve().as_posix().rstrip("/"))
+    return out
+
+
+def _launch_texts(pkg: Package | None = None) -> dict[str, str]:
+    return {"settings": json.dumps(claude_settings(pkg), indent=2) + "\n",
             "schema": json.dumps(RESULT_SCHEMA, indent=2) + "\n"}
 
 
@@ -124,7 +147,7 @@ def agent_files(pkg: Package) -> dict[str, Path] | None:
     folder = store / "launch"
     folder.mkdir(parents=True, exist_ok=True)
     files = {key: folder / name for key, name in LAUNCH_FILES.items()}
-    for key, text in _launch_texts().items():
+    for key, text in _launch_texts(pkg).items():
         files[key].write_text(text, encoding="utf-8", newline="\n")
     files["results"] = store / "runs"
     return files
@@ -137,7 +160,7 @@ def launch_changes(pkg: Package) -> list[str]:
     if store is None:
         return []
     changed = []
-    for key, text in _launch_texts().items():
+    for key, text in _launch_texts(pkg).items():
         path = store / "launch" / LAUNCH_FILES[key]
         try:
             if path.read_text(encoding="utf-8") != text:

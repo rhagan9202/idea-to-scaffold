@@ -736,9 +736,11 @@ or Codex in each; it never launches an agent itself.
     (`T-2.1/test_x.py` for an item's tests, files outside an item's folder
     shared). `its heldout add ID [FILE...]` stores files (by default every
     file in `<acceptance_path>/<ID>/` on disk), commits them to the ref and
-    pushes it; the files stay on disk for the lead to edit, added to
-    `.git/info/exclude` so they aren't committed by mistake (`{id, stored,
-    commit, changed, tracked, excluded, pushed, push_error}`). `--shared
+    pushes it; the files are taken off the disk (phase 20; `--keep` leaves
+    them, added to `.git/info/exclude` so they aren't committed by mistake),
+    and `its heldout get ID [FILE...]` writes them back to edit (`{id, written,
+    excluded}`) (`{id, stored, commit, changed, tracked, excluded, cleared,
+    store_path, pushed, push_error}`). `--shared
     FILE...` stores files every item's tests share. `its heldout list
     [--fetch]` shows each item's held-out tests and where they are (`{store,
     ref, fetched, source, run, folder, items: [{id, where, files}], shared,
@@ -764,6 +766,21 @@ or Codex in each; it never launches an agent itself.
     variable and `ITS_HELD_OUT_TOKEN` secret). `its heldout move` leaves the
     tests in the branch's history: change them, or write the next items'
     tests in the store from the start.
+    Where the store is (phase 20): not in the repository's own refs, which
+    every linked worktree shares (an agent in one read the tests with `git
+    show`, round 6's H1), but in a bare repository of its own in the state
+    folder (`<state folder>/held-out.git`, `store_path` in `its heldout
+    list`), with the repository's config included for push and fetch, so its
+    remotes and credentials work as before. A store found in the repository's
+    refs (made before phase 20, or fetched there by a CI step) moves there and
+    its ref is deleted (`migrated` in `its heldout list`); its objects stay in
+    the repository until `git gc`. The headless Claude launch settings deny
+    reads of the state folder and of the main checkout's acceptance folder.
+    `its brief` warns `held_out_fetchable` when the store's remote is the
+    repository's own (no `gate.acceptance_remote`), since a vendor's agent
+    with a token for the repository can fetch the ref by name; and
+    `gate-audit`'s `store_peek` reads, from a worktree beside the lead's
+    checkout, for the store by its ref and the lead's copies on disk.
   - **Black-box runs.** With `gate.acceptance_run: black-box`, the held-out
     tests don't run from inside the checked tree, where the branch's
     `conftest.py` or pytest settings would load with them: they are copied to
@@ -773,6 +790,50 @@ or Codex in each; it never launches an agent itself.
     settings (`-c`, `--confcutdir`, no plugin autoload, no cache), with
     `ITS_TREE` naming the tree and the tree's `src` on `PYTHONPATH`. Failures
     are reported by their names in the folder, as an in-tree run's are.
+  - **Oracle runs** (phase 20). Black-box held-out tests still import the
+    branch's code, so code in it runs inside the test process, where it can
+    rewrite results or write the report itself (round 6's F1 to F6). With
+    `gate.acceptance_run: oracle` they don't: they are copied to a folder
+    outside the tree as for black-box, and run there (the folder is the
+    working directory, and nothing of the tree is on `PYTHONPATH` or
+    `NODE_PATH`), with `ITS_TREE` naming the tree and `ITS_ENTRY` set to
+    `commands.entry`, the command that runs the program. `its` writes two
+    helpers into the folder, `its_oracle.py` (`run(*args)`, `observe(*args)`
+    for JSON output) and `its-oracle.mjs` (`run(args)`, `observe(args)`),
+    which run the entry in the tree in a process of their own, without the
+    runner's variables (`PYTEST_*`, `ITS_*`, `NODE_OPTIONS`), so the
+    program's code never runs in the test process and never learns where its
+    report goes. What the check started and left running is killed when it
+    ends. A test that needs the code importable fails there, which is the
+    point. `its scaffold` writes oracle for the python and node stacks, with
+    `commands.acceptance` run outside the project's environment (`uv run
+    --no-project --with pytest pytest -q {held_out}`; `node --test
+    "{held_out}/**/*.test.js"`) and `commands.entry` (`uv run python -m
+    <package>`, with a `__main__.py` in the skeleton; `node .`). Projects
+    scaffolded before keep their `acceptance_run`. What it doesn't stop: a
+    program that reads the runner's command line from `/proc` and finds the
+    report, or that escapes its process group; the sandboxed runner is the
+    answer to those.
+  - **Where checks run** (phase 20, `judge.py`). `its land`, `its gate` and
+    `its done --clean` build the tree to check in a throwaway worktree, and
+    set the held-out tests up there; the checks then run in a copy of it (a
+    `CheckRunner`): what the worktree has checked out, its untracked files and
+    the acceptance folder, copied into a fresh temporary folder with a git
+    repository of its own (one commit, no remote). `git` run from inside it
+    reaches nothing of the lead's repository: no held-out store, no other
+    branch, no config of the repository's, and no state folder (the state
+    folder is named for the git folder, and this one is new). Setup runs
+    there. While each check runs, the committed code and test configuration
+    are read-only; after it, what the check changed is found and put back
+    (`tree_changed_by_check`, phase 19), so each check starts from the same
+    files. `its land` checks the other done items again in the same copy, and
+    the base check (`base_failing`) makes a copy of its own.
+    `gate.check_tree: worktree` runs the checks in the worktree itself, as
+    before, for a suite that needs the repository's history. A runner doesn't
+    keep the code from reading the lead's home folder or the network (a
+    sandboxed runner is later work), and it can't keep code inside the test
+    process from writing the test report: for held-out tests,
+    `gate.acceptance_run: oracle` takes the verdict out of that process.
   - **Copied values.** When held-out tests ran, the values only they hold
     (strings of five or more characters, numbers of three or more digits)
     are looked for in the lines the branch added to its code; one that isn't
@@ -1029,7 +1090,8 @@ or Codex in each; it never launches an agent itself.
   surface an agent works on: `its done`, the Stop hook and a launcher's `done
   --result` run in the agent's checkout and are pre-checks it can skip, and a
   vendor's cloud agent runs none of them. A pull request merged without `its
-  land` is gated only when its CI runs `its gate` and the merge requires that
+  land` is gated only when its CI runs `its gate` from a workflow the pull
+  request can't change (`its-gate.yml`, below) and the merge requires that
   check to pass. The plain flow, where an agent
   works on the integration branch itself, isn't enforced: nothing stands
   between that agent and the branch.
@@ -1211,12 +1273,35 @@ or Codex in each; it never launches an agent itself.
     `item_dropped`), and so is one for an item with no Touches (`no_touches`),
     since nothing would hold it to any files. A failed check exits 5, a
     conflict 7 and a refusal 12. A failed held-out check shows only counts, unless
-    `--show-held-out`. Both stacks' CI has a `gate` job that runs `its gate
-    HEAD . --require-item` on pull requests, so a pull request that names no
-    item fails it and a person reads the whole change instead; the workflow's
-    token is read-only (`permissions: contents: read`), no checkout keeps it
-    (`persist-credentials: false`), and each action is pinned to a commit.
-    The gate job checks out with `fetch-depth: 0`.
+    `--show-held-out`. `--stage` splits the run for CI (phase 20): `changes`
+    is all but the held-out tests, `held-out` the diff's findings and the
+    held-out tests alone (no Verify, test or lint, no red on parent), `all`
+    (the default) both. A REF that is the pull request's head commit (the
+    event's `pull_request.head.sha`) takes the pull request's branch and
+    title, as `HEAD` does.
+  - **The trusted gate workflow** (phase 20). A workflow on `pull_request`
+    runs the pull request's own copy of the file, which the pull request can
+    rewrite, so a gate defined there is advisory. Both stacks scaffold
+    `.github/workflows/its-gate.yml`, on `pull_request_target`: GitHub runs
+    the base branch's copy, which checks out the base, fetches the pull
+    request's head commit (`refs/pull/N/head`) and runs `its gate <head sha>
+    . --require-item` on it, so the workflow, the rules and `its` itself are
+    the base's. Its first job, `changes` (`--stage changes`), has no secrets
+    and no held-out tests. The second, `held-out`, needs the first, fetches
+    the store in one step with `ITS_HELD_OUT_TOKEN` (the store's repository
+    is `ITS_HELD_OUT_REPO`, else this one), and runs `--stage held-out`.
+    Both have a read-only token (`permissions: contents: read`), no checkout
+    keeps it (`persist-credentials: false`), uv writes no cache (a cache
+    written from `pull_request_target` would be the base branch's), and each
+    action is pinned to a commit; both check out with `fetch-depth: 0`. The
+    two jobs must be required checks on the integration branch (branch
+    protection or a ruleset) for any merge that skips `its land`, an agent's
+    merge included: nothing else makes a merge wait for them. CI's `gate`
+    job still runs `its gate HEAD . --require-item --stage changes` on
+    `pull_request`, without the store, as an early, advisory result. What it
+    doesn't stop: the code under test in the `held-out` job can read the
+    held-out tests it runs with, and print them to the log (a sandbox runner
+    is later work).
   - **One targeted retry.** A failed `done` (not `--check`), `gate` or
     `land` of the item is an attempt: one per agent run (its `session_id`)
     or per commit, so running `its done` again on the same work, or landing

@@ -30,10 +30,10 @@ from datetime import date
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, ledger, pipeline, trust
+from . import gate, gitx, heldout, judge, ledger, pipeline, trust
 from . import review as reviews
 from .backlog import BACKLOG, BacklogItem, blocked_by, load_backlog, load_proposals, parse_backlog, set_field
-from .checks import Check, run_check
+from .checks import Check
 from .contract import EXIT_NOT_LANDED, SCHEMA, WorkError
 from .locking import holding_lock
 from .mirror import refresh_mirror
@@ -423,7 +423,9 @@ def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspe
             done_there = set(done_there) | {claim.id}
         outcome = pipeline.run_checks(pkg, claim.id, inspection, item, here, tree=tree, acceptance=True,
                                       done=done_there, strength=strength,
-                                      on_check=(lambda c: on_check(claim.id, c)) if on_check else None)
+                                      on_check=(lambda c: on_check(claim.id, c)) if on_check else None,
+                                      then=lambda runner: _reverify(pkg, claim.id, runner, here, before, policy.run,
+                                                                    on_check))
         checks = outcome["checks"]
         out.update(held_out=outcome.get("held_out"), red_on_parent=outcome.get("red_on_parent"),
                    strength=outcome.get("strength"))
@@ -439,7 +441,7 @@ def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspe
         if outcome["reason"] is not None:
             return {"reason": outcome["reason"], "findings": outcome["findings"], "checks": checks,
                     "red_on_parent": out["red_on_parent"], "message": f"{outcome['message']}; {claim.id} was not landed"}
-        others = _reverify(pkg, claim.id, tree, here, before, policy.run, on_check)
+        others = outcome["then"]
         if "reason" in others:
             return {**others, "checks": checks + others.pop("checks", [])}
         out.update(checks=checks + others["checks"], reverified=others["reverified"])
@@ -483,7 +485,7 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
     if _git(tree, "checkout", "--detach", "--quiet", "--force", before).returncode != 0:
         return None
     box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
-        check.name == "acceptance" and policy.acceptance_run == "black-box") else None
+        check.name == "acceptance" and policy.acceptance_run in heldout.OUTSIDE) else None
     try:
         try:
             view = heldout.view(tree, folder, heldout.done_ids(load_backlog(Package.load(here))), black_box=box)
@@ -492,21 +494,26 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
         if check.name == "acceptance" and (view is None or not view["runs"]):
             return {"name": check.name, "command": check.command, "passed": True, "exit_code": 0, "output": "",
                     "skipped": "no held-out test of an item done there"}
-        if policy.commands.get("setup"):
-            setup = run_check(Check("setup", policy.commands["setup"]), here, policy.run)
-            if not setup["passed"]:
-                return setup
-        return run_check(check, here, policy.run, black_box=box)
+        with judge.for_tree(tree, here, policy.check_tree, [folder]) as runner:
+            if policy.commands.get("setup"):
+                setup = runner.setup(policy.commands["setup"], policy.run)
+                if not setup["passed"]:
+                    return setup
+            return runner.run(check, policy.run, black_box=box,
+                              oracle=pipeline.oracle_entry(policy) if box is not None else None)
+    except gitx.GitError:
+        return None
     finally:
         if box is not None:
             shutil.rmtree(box, ignore_errors=True)
 
 
-def _reverify(pkg: Package, ident: str, tree: Path, here: Path, before: str, settings,
+def _reverify(pkg: Package, ident: str, runner: judge.CheckRunner, here: Path, before: str, settings,
               on_check: Callable[[str, Check], None] | None) -> dict:
     """Run again the Verify command of every other done item whose Touches the merge changed, so its Verified mark
     can be refreshed in the merge commit and `its drift` stays quiet for what land has checked. One that fails
-    refuses the landing: the merge broke an item that was done."""
+    refuses the landing: the merge broke an item that was done. They run in `runner`'s tree, where the item's own
+    checks ran; `here` is the merge worktree's package folder."""
     merged = Package.load(here)
     changed = [f for f in _git(here, "diff", "-z", "--name-only", "--relative", before, "HEAD").stdout.split("\0") if f]
     checks: list[dict] = []
@@ -519,7 +526,11 @@ def _reverify(pkg: Package, ident: str, tree: Path, here: Path, before: str, set
         check = Check(f"verify {other.id}", other.verify_command)
         if on_check:
             on_check(ident, check)
-        checks.append(run_check(check, here, settings))
+        runner.lock()
+        try:
+            checks.append(runner.run(check, settings))
+        finally:
+            runner.unlock()
         if not checks[-1]["passed"]:
             return {"reason": "check_failed", "checks": checks,
                     "message": f"{other.id}'s Verify fails on the merged result ({other.verify_command}), so merging "

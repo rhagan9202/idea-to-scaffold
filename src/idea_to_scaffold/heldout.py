@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import gitx
 from .backlog import BacklogItem
+from .locking import state_dir
 
 ITEM_DIR_RE = re.compile(r"^T-\d+\.\d+$")
 FAILED_ITEM_RE = re.compile(r"(?:^|/)(T-\d+\.\d+)/")
@@ -143,17 +144,87 @@ def failing_items(check: dict, folder: str) -> list[str]:
 
 
 # --- the held-out store: tests a clone doesn't have -------------------------------------------------------------
+#
+# The store is a bare repository of its own in the repository's state folder (`locking.state_dir`, outside the
+# repository and its git folder), with the tests in `refs/its/held-out` there. Until phase 20 the ref was in the
+# repository's own ref store, which every linked worktree shares: an agent in one read the tests with `git show`
+# (round 6's H1), and so did code under test run from a worktree (H2). A store still found there (made before, or
+# fetched there by a CI step) is moved into the bare repository and its ref deleted (`migrate`). Push and fetch run
+# in the bare repository with the repository's config included, so its remotes and credentials work as before.
 
 STORE_REF = "refs/its/held-out"
 SOURCES = ("store", "folder")  # gate.acceptance_source: where briefed and adopted items' held-out tests must live
-RUNS = ("in-tree", "black-box")  # gate.acceptance_run: where the held-out tests run
+RUNS = ("in-tree", "black-box", "oracle")  # gate.acceptance_run: where the held-out tests run
+OUTSIDE = ("black-box", "oracle")  # the runs from a folder outside the tree
 BLACK_BOX_TOKEN = "{held_out}"  # in commands.acceptance: the folder the held-out tests are copied to
+STORE_DIR = "held-out.git"  # the bare repository, in the state folder
+INCOMING_REF = "refs/its/incoming/held-out"  # a store on its way into the bare repository, briefly
+
+
+def _common(root: Path) -> Path | None:
+    out = gitx.run(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+
+
+def store_repo(root: Path, *, create: bool = False, move: bool = True) -> Path:
+    """The bare repository that holds `root`'s store, moving a store found in `root`'s own refs into it first.
+    `root` itself when there is no state folder, or it can't be written (an agent's sandbox): then the store is
+    wherever it was, and nothing moves. `move` false leaves a store in `root`'s refs where it is (`migrate` moves it).
+    """
+    folder = state_dir(root)
+    if folder is None:
+        return root
+    repo = folder / STORE_DIR
+    legacy = gitx.run(root, "rev-parse", "--verify", "--quiet", STORE_REF).returncode == 0
+    if not repo.is_dir():
+        if not (create or legacy):
+            return repo
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return root
+        made = gitx.run(folder, "init", "--quiet", "--bare", str(repo))
+        if made.returncode != 0:
+            return root
+    if legacy and move:
+        migrate(root, repo)
+    return repo
+
+
+def migrate(root: Path, repo: Path) -> str | None:
+    """Move the store in `root`'s refs into `repo`: the bare store takes it when it has none or it is older, and
+    `root`'s ref is deleted either way (with the fetched copy, `refs/its/remote/held-out`). Returns what happened
+    (`moved`, `kept`: the bare store's was newer or diverged), or None when there was nothing to move. The objects
+    stay in `root`'s object store, unreferenced, until git's garbage collection drops them."""
+    tip = gitx.run(root, "rev-parse", "--verify", "--quiet", STORE_REF).stdout.strip()
+    if not tip:
+        return None
+    if gitx.run(repo, "fetch", "--quiet", "--no-tags", str(root), f"+{STORE_REF}:{INCOMING_REF}").returncode != 0:
+        return None
+    ours = gitx.run(repo, "rev-parse", "--verify", "--quiet", STORE_REF).stdout.strip()
+    taken = not ours or gitx.run(repo, "merge-base", "--is-ancestor", ours, tip).returncode == 0
+    if taken:
+        gitx.run(repo, "update-ref", "-m", "its: the store moved out of the repository", STORE_REF, tip)
+    gitx.run(repo, "update-ref", "-d", INCOMING_REF)
+    for ref in (STORE_REF, REMOTE_STORE_REF):
+        gitx.run(root, "update-ref", "-d", ref)
+    return "moved" if taken else "kept"
+
+
+def _with_config(root: Path) -> tuple[str, ...]:
+    """`-c include.path=` the repository's config, for a push or fetch from the bare store: its remotes, URL
+    rewrites and credential settings, as a push from the repository would have them."""
+    common = _common(root)
+    return ("-c", f"include.path={(common / 'config').as_posix()}") if common is not None else ()
 
 
 def store_files(root: Path, ref: str = STORE_REF) -> dict[str, str]:
     """The store's files, {path: blob}, paths relative to the acceptance folder (`T-2.1/test_x.py` for an item's,
     `conftest.py` for a shared one). {} when there is no store."""
-    proc = gitx.run(root, "ls-tree", "-r", "-z", "--full-tree", ref)
+    repo = store_repo(root)
+    if not repo.is_dir():
+        return {}
+    proc = gitx.run(repo, "ls-tree", "-r", "-z", "--full-tree", ref)
     if proc.returncode != 0:
         return {}
     out: dict[str, str] = {}
@@ -180,53 +251,62 @@ def store_items(files: dict[str, str]) -> dict[str, list[str]]:
 
 
 def has_store(root: Path) -> bool:
-    return gitx.run(root, "rev-parse", "--verify", "--quiet", STORE_REF + "^{commit}").returncode == 0
+    repo = store_repo(root)
+    return repo.is_dir() and gitx.run(repo, "rev-parse", "--verify", "--quiet",
+                                      STORE_REF + "^{commit}").returncode == 0
 
 
 def store_write(root: Path, add: dict[str, bytes], remove: list[str], message: str) -> str | None:
     """Commit a new version of the store: the `add` files (path: content) written, the `remove` paths deleted (a
     path that names a folder, such as `T-2.1`, deletes every file under it). Returns the new commit, or None when
     nothing changed. Raises gitx.GitError."""
-    parent = gitx.run(root, "rev-parse", "--verify", "--quiet", STORE_REF + "^{commit}").stdout.strip()
+    repo = store_repo(root, create=True)
+    parent = gitx.run(repo, "rev-parse", "--verify", "--quiet", STORE_REF + "^{commit}").stdout.strip()
     files = store_files(root)
     gone = {p for p in files for r in remove if p == r.strip("/") or p.startswith(r.strip("/") + "/")}
     files = {p: b for p, b in files.items() if p not in gone}
     for path, content in add.items():
-        blob = gitx.run(root, "hash-object", "-w", "--stdin", input=content, binary=True)
+        blob = gitx.run(repo, "hash-object", "-w", "--stdin", input=content, binary=True)
         if blob.returncode != 0:
             raise gitx.GitError(f"couldn't store {path}: {blob.stderr.decode(errors='replace').strip()}")
         files[path] = blob.stdout.decode().strip()
     with tempfile.TemporaryDirectory(prefix="its-store-") as folder:
-        env = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        env = {"GIT_INDEX_FILE": str(Path(folder) / "index"), "GIT_WORK_TREE": folder}
         # NUL-separated bytes: text written to a pipe on Windows ends each line with \r\n, and git takes the \r as
         # part of the path, which isn't valid there, so it skips the file ("Ignoring path") and the store comes out
         # empty.
         listing = b"".join(f"100644 {blob}\t{path}".encode() + b"\0" for path, blob in sorted(files.items()))
-        staged = gitx.run(root, "update-index", "-z", "--index-info", input=listing, binary=True, extra_env=env)
+        staged = gitx.run(repo, "update-index", "-z", "--index-info", input=listing, binary=True, extra_env=env)
         why = staged.stderr.decode("utf-8", "replace").strip()
         if staged.returncode != 0 or why:  # a path git ignored is a file missing from the store
             raise gitx.GitError(f"couldn't write the held-out store: {why or staged.returncode}")
-        tree = gitx.run(root, "write-tree", extra_env=env)
+        tree = gitx.run(repo, "write-tree", extra_env=env)
     if tree.returncode != 0:
         raise gitx.GitError(f"couldn't write the held-out store: {tree.stderr.strip()}")
     tree_id = tree.stdout.strip()
-    if parent and gitx.out(root, "rev-parse", parent + "^{tree}").strip() == tree_id:
+    if parent and gitx.out(repo, "rev-parse", parent + "^{tree}").strip() == tree_id:
         return None
-    commit = gitx.run(root, *gitx.IDENTITY, "commit-tree", tree_id, *(("-p", parent) if parent else ()), "-m", message)
+    commit = gitx.run(repo, *gitx.IDENTITY, "commit-tree", tree_id, *(("-p", parent) if parent else ()), "-m", message)
     if commit.returncode != 0:
         raise gitx.GitError(f"couldn't write the held-out store: {commit.stderr.strip()}")
     new = commit.stdout.strip()
-    moved = gitx.run(root, "update-ref", "-m", message, STORE_REF, new, parent or "0" * 40)
+    moved = gitx.run(repo, "update-ref", "-m", message, STORE_REF, new, parent or "0" * 40)
     if moved.returncode != 0:
         raise gitx.GitError(f"couldn't move {STORE_REF}: {moved.stderr.strip()}")
     return new
 
 
 def store_blob(root: Path, blob: str) -> bytes:
-    return gitx.run(root, "cat-file", "blob", blob, binary=True).stdout
+    """A file of the store, by its blob."""
+    return gitx.run(store_repo(root), "cat-file", "blob", blob, binary=True).stdout
 
 
-REMOTE_STORE_REF = "refs/its/remote/held-out"  # the remote's store, as fetched last
+def blob(root: Path, sha: str) -> bytes:
+    """A file of the repository itself (a committed held-out folder's), by its blob."""
+    return gitx.run(root, "cat-file", "blob", sha, binary=True).stdout
+
+
+REMOTE_STORE_REF = "refs/its/remote/held-out"  # the remote's store, as fetched last (in the bare store)
 
 
 def fetch_store(root: Path, remote: str | None) -> str:
@@ -236,39 +316,46 @@ def fetch_store(root: Path, remote: str | None) -> str:
     remote) or `failed` (the remote couldn't be read, such as without credentials in CI)."""
     if not remote:
         return "failed"
-    proc = gitx.run(root, "fetch", "--quiet", "--no-tags", remote, f"+{STORE_REF}:{REMOTE_STORE_REF}")
+    repo = store_repo(root, create=True)
+    proc = gitx.run(repo, *_with_config(root), "fetch", "--quiet", "--no-tags", remote,
+                    f"+{STORE_REF}:{REMOTE_STORE_REF}")
     if proc.returncode != 0:
         return "none" if "couldn't find remote ref" in proc.stderr else "failed"
-    theirs = gitx.run(root, "rev-parse", "--verify", "--quiet", REMOTE_STORE_REF).stdout.strip()
-    ours = gitx.run(root, "rev-parse", "--verify", "--quiet", STORE_REF).stdout.strip()
+    theirs = gitx.run(repo, "rev-parse", "--verify", "--quiet", REMOTE_STORE_REF).stdout.strip()
+    ours = gitx.run(repo, "rev-parse", "--verify", "--quiet", STORE_REF).stdout.strip()
     if ours == theirs:
         return "current"
-    if ours and gitx.run(root, "merge-base", "--is-ancestor", ours, theirs).returncode != 0:
+    if ours and gitx.run(repo, "merge-base", "--is-ancestor", ours, theirs).returncode != 0:
         return "kept"
-    moved = gitx.run(root, "update-ref", "-m", f"its: {STORE_REF} from {remote}", STORE_REF, theirs, ours or "0" * 40)
+    moved = gitx.run(repo, "update-ref", "-m", f"its: {STORE_REF} from {remote}", STORE_REF, theirs, ours or "0" * 40)
     return "fetched" if moved.returncode == 0 else "failed"
 
 
 def push_store(root: Path, remote: str) -> None:
     """Push the store to `remote`. Raises gitx.GitError when the remote refuses, such as when someone else's
     version is newer there: fetch it (`its heldout list --fetch`) and add again."""
-    proc = gitx.run(root, "push", "--quiet", remote, f"{STORE_REF}:{STORE_REF}")
+    repo = store_repo(root, create=True)
+    proc = gitx.run(repo, *_with_config(root), "push", "--quiet", remote, f"{STORE_REF}:{STORE_REF}")
     if proc.returncode != 0:
         raise gitx.GitError(f"couldn't push the held-out store to {remote}: {proc.stderr.strip()}")
 
 
-def materialize(root: Path, dest: Path, done: set[str], files: dict[str, str] | None = None) -> list[str]:
-    """Write the store's files for the items in `done`, and its shared files, into `dest` (the acceptance folder of a
-    throwaway worktree, or the black-box folder). Returns the paths written, relative to `dest`."""
+def materialize(root: Path, dest: Path, done: set[str], files: dict[str, str] | None = None, *,
+                from_store: bool | None = None) -> list[str]:
+    """Write the files for the items in `done`, and the shared files, into `dest` (the acceptance folder of a
+    throwaway worktree, or the black-box folder): the store's (by default), or `files`, {path: blob}, read from the
+    store when `from_store` (the default when `files` isn't given) and from the repository `root` otherwise.
+    Returns the paths written, relative to `dest`."""
+    from_store = files is None if from_store is None else from_store
     files = store_files(root) if files is None else files
     written = []
-    for path, blob in sorted(files.items()):
+    for path, sha in sorted(files.items()):
         owner = store_owner(path)
         if owner is not None and owner not in done:
             continue
         target = dest / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(store_blob(root, blob))
+        target.write_bytes(store_blob(root, sha) if from_store else blob(root, sha))
         written.append(path)
     return written
 
@@ -311,7 +398,7 @@ def view(tree: Path, folder: str, done: set[str], *, store: bool = True, black_b
         held = show_for(tree, folder, set())  # no item's tests stay in the tree
         committed = folder_files(tree, folder)
         copied = materialize(tree, black_box, done, committed)
-        copied += [p for p in materialize(tree, black_box, done, stored) if p not in copied]
+        copied += [p for p in materialize(tree, black_box, done, stored, from_store=True) if p not in copied]
         if held is None and not stored:
             return None
         owners = sorted({o for p in copied if (o := store_owner(p))})
@@ -322,7 +409,7 @@ def view(tree: Path, folder: str, done: set[str], *, store: bool = True, black_b
     held = show_for(tree, folder, done)
     if not stored:
         return held
-    written = materialize(tree, tree / folder, done, stored)
+    written = materialize(tree, tree / folder, done, stored, from_store=True)
     owners = sorted({o for p in written if (o := store_owner(p))})
     base = held or {"folder": folder, "included": [], "left_out": [], "runs": False}
     left = sorted(set(base["left_out"]) | {o for p in stored if (o := store_owner(p)) and o not in done})

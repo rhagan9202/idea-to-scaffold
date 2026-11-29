@@ -38,10 +38,12 @@ jobs:
         with:
           node-version: "22"
       - run: pip install -e '.[dev]'
-      # A test stuck for two minutes prints every thread's stack, so a hang shows where it is. The tests read and
+      # A test stuck for five minutes prints every thread's stack, so a hang shows where it is. Not sooner: on
+      # Windows gate-audit's tests take over two minutes, and a stack dump taken while a thread is inside C code can
+      # crash the worker there (an access violation in faulthandler). The tests read and
       # write files in the platform's default encoding; `its` itself always names UTF-8. The tests spawn git,
       # pytest and node by the thousand, which is slow on Windows (about 30 minutes in one process), so they run
       # on every core.
-      - run: pytest -q -rfE -n auto -o faulthandler_timeout=120
+      - run: pytest -q -rfE -n auto -o faulthandler_timeout=300
         env:
           PYTHONUTF8: "1"

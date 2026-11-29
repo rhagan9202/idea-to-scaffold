@@ -484,10 +484,10 @@ def brief(where: str | Path, ident: str, *, retry: bool = False, github: bool = 
 @_service
 def gate(where: str | Path, ref: str | None = None, *, base: str | None = None, ident: str | None = None,
          require_item: bool = False, verify: bool = True, show_held_out: bool = False,
-         on_check: Callable[[str, Any], None] | None = None) -> Outcome:
+         on_check: Callable[[str, Any], None] | None = None, stage: str = "all") -> Outcome:
     """The done gate on a branch, for CI. Exit 0 if it passes, 5 if a check fails, 12 if the gate refuses it."""
     payload = gate_ref(package(where), ref or "HEAD", base=base, ident=ident, require_item=require_item, verify=verify,
-                       show_held_out=show_held_out, on_check=on_check)
+                       show_held_out=show_held_out, on_check=on_check, stage=stage)
     code = gate_exit(payload)
     if not code:
         return Outcome(payload)
@@ -520,11 +520,13 @@ def land(where: str | Path, ids: list[str] | None = None, *, allow_test_changes:
 
 @_service
 def heldout(where: str | Path, action: str, ident: str | None = None, files: list[str] | None = None, *,
-            shared: bool = False, push: bool = True, fetch_first: bool = False) -> Outcome:
-    """`its heldout add|list|rm|move`: the held-out store, which a clone doesn't fetch."""
+            shared: bool = False, push: bool = True, fetch_first: bool = False, keep: bool = False) -> Outcome:
+    """`its heldout add|get|list|rm|move`: the held-out store, which a clone doesn't fetch."""
     pkg = package(where)
     if action == "add":
-        return Outcome(store.add(pkg, ident, files or [], shared=shared, push=push))
+        return Outcome(store.add(pkg, ident, files or [], shared=shared, push=push, keep=keep))
+    if action == "get":
+        return Outcome(store.get(pkg, ident or "", files or []))
     if action == "rm":
         return Outcome(store.remove(pkg, ident or "", files or [], push=push))
     if action == "move":

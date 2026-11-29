@@ -108,23 +108,39 @@ def branch_of(pkg: Package, ref: str) -> str | None:
     never renamed by the environment."""
     if ref == "HEAD":
         return os.environ.get("GITHUB_HEAD_REF") or cl.current_branch(pkg.root)
+    if _is_pr_head(pkg, ref) and os.environ.get("GITHUB_HEAD_REF"):
+        return os.environ["GITHUB_HEAD_REF"]
     for prefix in ("refs/heads/", "refs/remotes/"):
         if ref.startswith(prefix):
             return ref[len(prefix):]
     return ref
 
 
-def pr_title() -> str | None:
-    """The pull request's title in GitHub Actions (from the event file `GITHUB_EVENT_PATH`), or None."""
+def _pull_request() -> dict:
+    """The pull request of the GitHub Actions event (the event file `GITHUB_EVENT_PATH`), or {}."""
     path = os.environ.get("GITHUB_EVENT_PATH")
     if not path:
-        return None
+        return {}
     try:
         event = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        return {}
     pull = event.get("pull_request") if isinstance(event, dict) else None
-    title = pull.get("title") if isinstance(pull, dict) else None
+    return pull if isinstance(pull, dict) else {}
+
+
+def _is_pr_head(pkg: Package, ref: str) -> bool:
+    """Whether REF is the event's pull request head commit: the trusted workflow (`pull_request_target`) checks out
+    the base and gates the head by its commit, so the branch and title are the pull request's, as for HEAD."""
+    sha = (_pull_request().get("head") or {}).get("sha")
+    if not isinstance(sha, str) or not sha:
+        return False
+    return gitx.run(pkg.root, "rev-parse", "--verify", "--quiet", ref + "^{commit}").stdout.strip() == sha
+
+
+def pr_title() -> str | None:
+    """The pull request's title in GitHub Actions (from the event file `GITHUB_EVENT_PATH`), or None."""
+    title = _pull_request().get("title")
     return title if isinstance(title, str) else None
 
 
@@ -164,11 +180,19 @@ def find_items(pkg: Package, base: str, head: str, branch: str | None,
     return [], None
 
 
+STAGES = ("all", "changes", "held-out")  # its gate --stage: what of the gate runs (a CI job each)
+
+
 def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident: str | None = None,
              require_item: bool = False, verify: bool = True, show_held_out: bool = False,
-             on_check: Callable[[str, Check], None] | None = None) -> dict:
+             on_check: Callable[[str, Check], None] | None = None, stage: str = "all") -> dict:
     """Run the done gate and the item's checks on `ref` against `base`, with the base's rules, changing nothing.
-    A failed held-out check is cut down to counts unless `show_held_out`."""
+    A failed held-out check is cut down to counts unless `show_held_out`.
+
+    `stage` splits it for a CI workflow of two jobs (phase 20): `changes` is everything but the held-out tests (the
+    diff's findings, Verify, test, lint, the reports, red on parent), run where the store isn't; `held-out` the
+    diff's findings and the held-out tests alone, run in a second job that fetches the store, after the first
+    passed. `all` (the default) is both, in one run."""
     if not cl.in_git(pkg.root):
         raise WorkError("not_git", "its gate needs a git repository")
     base_ref = base_of(pkg, base)
@@ -176,7 +200,7 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
     head = resolve_ref(pkg, ref)
     branch = branch_of(pkg, ref)
     ids, found_by = ([ident], "--id") if ident else find_items(pkg, base_ref, head, branch,
-                                                                pr_title() if ref == "HEAD" else None)
+                                                                pr_title() if ref == "HEAD" or _is_pr_head(pkg, ref) else None)
     out = {"schema": SCHEMA, "ok": True, "ref": ref, "head": head, "base": base_ref, "branch": branch,
            "id": None, "found_by": found_by, "passed": True, "reason": None, "findings": [], "warnings": [],
            "checks": [], "held_out": None, "red_on_parent": None, "strength": None}
@@ -205,7 +229,8 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
         out.update(closed)
     else:
         out = {**out, **_run(pkg, ident, inspection, base_ref, head, branch, verify=verify and pkg.repo_layout,
-                             on_check=on_check)}
+                             on_check=on_check, stage=stage)}
+    out["stage"] = stage
     failed = not out["passed"] and out["reason"] in ledger.FAILURES
     why = out["findings"] or [{"message": out["message"]}]
     try:
@@ -245,7 +270,7 @@ def _closed(inspection: gate.Inspection, base: str) -> dict | None:
 
 
 def _run(pkg: Package, ident: str, inspection: gate.Inspection, base: str, head: str, branch: str | None, *,
-         verify: bool, on_check: Callable[[str, Check], None] | None) -> dict:
+         verify: bool, on_check: Callable[[str, Check], None] | None, stage: str = "all") -> dict:
     """The diff's findings, then the checks on the merge of `head` into `base`, built in a throwaway worktree as
     `its land` builds it: a branch is checked with what landed after it forked, not only its own tip (G6)."""
     refused = pipeline.refusal(inspection)
@@ -275,8 +300,10 @@ def _run(pkg: Package, ident: str, inspection: gate.Inspection, base: str, head:
                                    + f", so there is no merge to check; merge {base} into it and resolve them"),
                         "files": files, "merge": merge}
             done = heldout.done_ids(load_backlog(Package.load(here))) | {ident}  # the gated item counts as done
-            outcome = pipeline.run_checks(pkg, ident, inspection, inspection.planned, here, tree=tree, acceptance=True,
-                                          done=done, on_check=(lambda c: on_check(ident, c)) if on_check else None)
+            outcome = pipeline.run_checks(pkg, ident, inspection, inspection.planned, here, tree=tree,
+                                          acceptance=stage != "changes", done=done, red=stage != "held-out",
+                                          only=("acceptance",) if stage == "held-out" else None,
+                                          on_check=(lambda c: on_check(ident, c)) if on_check else None)
     except gitx.GitError as exc:
         raise WorkError("git_error", f"couldn't check {ident} merged into {base}: {exc}") from exc
     if outcome["reason"] == "git_error":

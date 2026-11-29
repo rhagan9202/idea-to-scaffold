@@ -142,8 +142,76 @@ def check_env(base: dict[str, str] | None = None, extra: tuple[str, ...] | list[
 BLACK_BOX_TOKEN = "{held_out}"  # in commands.acceptance: where the held-out tests are, in black-box mode
 
 
+ORACLE_PY = '''"""Run the program under test from a held-out test: `gate.acceptance_run: oracle` (written by its).
+
+The held-out tests run outside the program's tree and don't import its code: they run the program, by
+`commands.entry`, and check what it prints, writes and exits with. The program runs in a process of its own, in the
+tree, with none of the test runner's variables, so nothing it does reaches the test process or its report.
+
+    from its_oracle import run, observe
+    done = run("add", "read")           # subprocess.CompletedProcess: .returncode, .stdout, .stderr
+    assert done.returncode == 0
+    assert observe("list", "--json") == [{"name": "read"}]   # stdout parsed as JSON
+"""
+import json
+import os
+import shlex
+import subprocess
+
+_DROP = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "NODE_OPTIONS", "NODE_PATH")
+
+
+def _env():
+    return {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "ITS_")) and k not in _DROP}
+
+
+def run(*args, input=None, timeout=60, check=False):
+    """Run `commands.entry` with `args` in the program's tree."""
+    entry = os.environ.get("ITS_ENTRY", "").strip()
+    if not entry:
+        raise RuntimeError("commands.entry isn't set in package.yaml: oracle tests run the program through it")
+    quote = subprocess.list2cmdline if os.name == "nt" else (lambda a: " ".join(shlex.quote(x) for x in a))
+    command = entry + (" " + quote([str(a) for a in args]) if args else "")
+    return subprocess.run(command, shell=True, cwd=os.environ["ITS_TREE"], env=_env(), input=input,
+                          capture_output=True, text=True, timeout=timeout, check=check)
+
+
+def observe(*args, **kwargs):
+    """What the program prints, read as JSON."""
+    return json.loads(run(*args, **kwargs).stdout)
+'''
+ORACLE_JS = '''// Run the program under test from a held-out test: gate.acceptance_run: oracle (written by its).
+// The program runs by commands.entry, in its tree, in a process of its own: the tests never import its code.
+//   import { run, observe } from "./its-oracle.mjs";
+//   const done = run(["add", "read"]);   // { status, stdout, stderr }
+import { spawnSync } from "node:child_process";
+
+const DROP = new Set(["NODE_OPTIONS", "NODE_PATH", "NODE_TEST_CONTEXT", "PYTHONPATH", "VIRTUAL_ENV"]);
+
+function env() {
+  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !DROP.has(k) && !k.startsWith("ITS_")));
+}
+
+function quote(a) {
+  return process.platform === "win32" ? `"${String(a).replace(/"/g, '\\"')}"` : `'${String(a).replace(/'/g, "'\\''")}'`;
+}
+
+export function run(args = [], { input, timeout = 60000 } = {}) {
+  const entry = (process.env.ITS_ENTRY || "").trim();
+  if (!entry) throw new Error("commands.entry isn't set in package.yaml: oracle tests run the program through it");
+  const command = [entry, ...args.map(quote)].join(" ");
+  return spawnSync(command, { shell: true, cwd: process.env.ITS_TREE, env: env(), input, timeout, encoding: "utf8" });
+}
+
+export function observe(args = [], options = {}) {
+  return JSON.parse(run(args, options).stdout);
+}
+'''
+ORACLE_FILES = {"its_oracle.py": ORACLE_PY, "its-oracle.mjs": ORACLE_JS}
+
+
 def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, ignore: list[str] = (),
-              black_box: Path | None = None) -> dict:
+              black_box: Path | None = None, oracle: str | None = None) -> dict:
     """Run one check in `cwd`, with the allow-listed environment and the time limit from `settings`. When the
     command runs a test runner `its` knows (`stacks.py`), the result also carries `results`, the summary of the
     JUnit report it wrote (`{"report": False}` when it wrote none), and the runner skips the `ignore` paths (held-out
@@ -154,7 +222,14 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
     black-box`): `{held_out}` in the command names it (it is added at the end when the command doesn't say where),
     `ITS_TREE` names the tree, and pytest runs with a config of the folder's own, no conftest.py above it, no
     cache and no plugins it would load from installed packages, so nothing in the branch is around the tests but
-    the code they test (importable from the tree's `src/`, or the tree itself)."""
+    the code they test (importable from the tree's `src/`, or the tree itself).
+
+    `oracle` (`gate.acceptance_run: oracle`, with `black_box`) is `commands.entry`, the command that runs the
+    program ("" when it isn't set). The held-out tests then run in the black-box folder, not the tree, with nothing
+    of the tree on the import path: they drive the program through `ITS_ENTRY` (the `its_oracle` helpers written
+    into the folder run it in the tree, in a process of its own, without the runner's variables), so the program's
+    code never runs inside the test process, where it could rewrite results or write the report (round 6's F1 to
+    F6). What the check started and left running is killed when it ends."""
     settings = settings or Settings()
     env = check_env(extra=settings.env)
     folder = report = None
@@ -166,10 +241,19 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
         arg = subprocess.list2cmdline([black_box.as_posix()]) if os.name == "nt" else where
         command = command.replace(BLACK_BOX_TOKEN, arg) if BLACK_BOX_TOKEN in command else f"{command} {arg}"
         env["ITS_TREE"] = str(cwd)
-        source = cwd / "src"
-        env["PYTHONPATH"] = os.pathsep.join(p for p in (str(source if source.is_dir() else cwd),
-                                                        env.get("PYTHONPATH", "")) if p)
-    runner = runner_for(command, cwd)
+        if oracle is None:
+            source = cwd / "src"
+            env["PYTHONPATH"] = os.pathsep.join(p for p in (str(source if source.is_dir() else cwd),
+                                                            env.get("PYTHONPATH", "")) if p)
+        else:
+            for name in ("PYTHONPATH", "VIRTUAL_ENV", "NODE_PATH"):
+                env.pop(name, None)
+            env["ITS_ENTRY"] = oracle
+            env["PYTHONPATH"] = str(black_box)  # the helpers, and nothing of the tree
+            for name, text in ORACLE_FILES.items():
+                (black_box / name).write_text(text, encoding="utf-8", newline="\n")
+    where_run = black_box if (black_box is not None and oracle is not None) else cwd
+    runner = runner_for(command, where_run)
     if runner is not None:
         folder = Path(tempfile.mkdtemp(prefix="its-report-"))
         report = folder / "junit.xml"
@@ -181,7 +265,7 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
             env["PYTEST_ADDOPTS"] += (f" -c {shlex.quote(ini.as_posix())} --confcutdir={where} -p no:cacheprovider")
             env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     try:
-        code, output, timed_out = run_command(command, cwd, env, settings.timeout)
+        code, output, timed_out = run_command(command, where_run, env, settings.timeout, reap=oracle is not None)
         result = {
             "name": check.name,
             "command": check.command,
@@ -196,16 +280,18 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
                 "(gate.timeout in package.yaml sets the limit)")
             return result
         if runner is not None:
-            result["results"] = read_report(runner.report_path(check.command, cwd, report), runner, cwd)
+            result["results"] = read_report(runner.report_path(check.command, where_run, report), runner, where_run)
         return result
     finally:
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def run_command(command: str, cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str, bool]:
+def run_command(command: str, cwd: Path, env: dict[str, str], timeout: float, *,
+                reap: bool = False) -> tuple[int, str, bool]:
     """Run a shell command in a process group of its own: (exit code, the end of its output, whether it timed
-    out). Past `timeout` seconds, or if `its` itself is interrupted, the whole group is killed."""
+    out). Past `timeout` seconds, or if `its` itself is interrupted, the whole group is killed; with `reap`, also
+    when it ends, so nothing it started outlives it (to rewrite the report after the runner wrote it)."""
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
              else {"start_new_session": True})
     with tempfile.TemporaryFile() as sink:
@@ -221,6 +307,11 @@ def run_command(command: str, cwd: Path, env: dict[str, str], timeout: float) ->
         except BaseException:
             kill_tree(proc)
             raise
+        if reap and not timed_out and os.name != "nt":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
         return (TIMED_OUT if timed_out else code), _tail(sink), timed_out
 
 

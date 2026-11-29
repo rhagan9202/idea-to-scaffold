@@ -163,6 +163,21 @@ STACK_COMMANDS = {
 }
 
 
+# What a new scaffold runs the held-out tests with, as an oracle (`gate.acceptance_run: oracle`): from a folder
+# outside the tree (`{held_out}`), in an environment that isn't the project's, so they can't import its code, and the
+# command that runs the program (`commands.entry`), which they drive. {module} is the Python package's name.
+ORACLE_COMMANDS = {
+    "python": {"acceptance": "uv run --no-project --with pytest pytest -q {held_out}",
+               "entry": "uv run python -m {module}"},
+    "node": {"acceptance": 'node --test "{held_out}/**/*.test.js"', "entry": "node ."},
+}
+
+
+def oracle_commands(language: object, module: str) -> dict[str, str]:
+    """The oracle's commands for the stack's skeleton, or {} for a stack with no skeleton."""
+    return {k: v.replace("{module}", module) for k, v in ORACLE_COMMANDS.get(stack_name(language), {}).items()}
+
+
 def stack_name(language: object) -> str:
     """The skeleton folder for a `stack.language`: `javascript` is `node`."""
     name = str(language or "").strip().lower()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -44,6 +45,9 @@ def repo(plan: Path, tmp_path: Path, golden) -> Path:
         text = text.replace('lint: "uv run ruff check ."', f"lint: {json.dumps(py('print(2)'))}")
         text = text.replace('setup: "uv sync"', f"setup: {json.dumps(py('print(0)'))}")
         text = text.replace("  mutation: warn\n", "  mutation: off\n")  # tests that want it turn it on
+        # held-out tests that import the code, as before phase 20; the oracle's own tests set it back
+        text = text.replace("  acceptance_run: oracle\n", "  acceptance_run: in-tree\n")
+        text = re.sub(r"(?m)^  acceptance: .*# the held-out tests, as an oracle.*\n", "", text, count=1)
         manifest.write_text(text)
         git(root, "commit", "-qam", "cheap checks")
         set_field(root, "T-1.1", "Status", "done")

@@ -92,16 +92,17 @@ def test_p1_a_pull_request_that_names_no_item_fails_the_scaffolded_ci_gate(repo:
     (repo / "tests/test_smoke.py").unlink()  # deletes a test
     (repo / "src/streak/store.py").write_text("x = 1\n")
     commit(repo, "tidy up")
-    assert "its gate HEAD . --require-item\n" in (repo / ".github/workflows/ci.yml").read_text()
+    assert "its gate HEAD . --require-item --stage changes\n" in (repo / ".github/workflows/ci.yml").read_text()
     code, out = run_json(capsys, "gate", "HEAD", str(repo), "--require-item")  # what the scaffolded ci.yml runs
     assert code == 12 and not out["passed"] and out["reason"] == "no_item", out
     assert "[T-n.m] in the pull request's title" in out["message"]
 
 
 @pytest.mark.parametrize("stack", ["python", "node"])
-def test_p1_the_scaffolded_ci_runs_with_a_read_only_token_and_pinned_actions(stack: str):
-    text = (STACKS / stack / ".github/workflows/ci.yml").read_text()
-    assert "its gate HEAD . --require-item" in text
+@pytest.mark.parametrize("workflow", ["ci.yml", "its-gate.yml"])
+def test_p1_the_scaffolded_ci_runs_with_a_read_only_token_and_pinned_actions(stack: str, workflow: str):
+    text = (STACKS / stack / ".github/workflows" / workflow).read_text()
+    assert "--require-item" in text
     assert re.search(r"^permissions:\n  contents: read$", text, re.M), text
     steps = re.findall(r"^\s*- uses: (\S+)", text, re.M)
     checkouts = [s for s in steps if s.startswith("actions/checkout@")]

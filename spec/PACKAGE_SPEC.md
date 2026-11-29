@@ -113,6 +113,7 @@ commands:                          # copied into AGENTS.md so agents can verify 
   lint: "uv run ruff check ."
   run: "uv run fastapi dev app/main.py"
   acceptance: "uv run pytest tests/acceptance"  # optional; held-out tests that only `its land` runs (workflow spec section 17)
+  entry: "uv run python -m app"     # optional; runs the program: oracle held-out tests drive it (gate.acceptance_run: oracle)
 
 artifacts:                         # status of each planning file
   planning/01-vision.md: approved
@@ -129,11 +130,12 @@ test_paths: ["tests/**"]           # optional; globs for test files the done gat
 gate:                              # optional; the done gate's settings (workflow spec section 17)
   acceptance_path: "tests/acceptance/"  # held-out tests (per item in <path>/<ID>/): hidden from agents, changes refused
   acceptance_source: store         # store (default): a briefed item's held-out tests must be in refs/its/held-out; folder allows the committed folder
-  acceptance_run: in-tree          # in-tree (default) or black-box: held-out tests run from a folder outside the checked tree
+  acceptance_run: in-tree          # in-tree (default), black-box (from a folder outside the checked tree) or oracle (outside it, driving commands.entry, never importing the code); `its scaffold` writes oracle
   acceptance_remote: "https://..." # optional; a repository the agents can't read that holds the held-out store
   mutation: warn                   # off (the default) or warn: the test-strength check on the changed lines; `its scaffold` writes warn
   mutation_timeout: 120            # seconds the test-strength check may take in all (default 120)
   max_candidates: 3                # candidate branches `its adopt` takes for one item (default 3)
+  check_tree: scratch              # scratch (default): land's and gate's checks run in a copy with a repository of its own; worktree: in the merge worktree
   require_review: false            # true: `its land` needs an approving `its review` of what it merges (workflow spec section 17)
   max_unreviewed: 3                # optional; `next` and `start` warn once this many finished items wait for the lead
   max_attempts: 2                  # tries an item gets before `its brief --retry` refuses (default 2)

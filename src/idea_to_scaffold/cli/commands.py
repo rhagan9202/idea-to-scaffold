@@ -227,7 +227,7 @@ def cmd_gate(args: Namespace) -> int:
         args.dir, args.ref = args.ref, None
     return _run(args, lambda: service.gate(args.dir, args.ref, base=args.base, ident=args.id,
                                            require_item=args.require_item, verify=not args.no_verify,
-                                           show_held_out=args.show_held_out,
+                                           show_held_out=args.show_held_out, stage=args.stage,
                                            on_check=_announce_item(args)), render.gate)
 
 
@@ -244,7 +244,8 @@ def cmd_heldout(args: Namespace) -> int:
     return _run(args, lambda: service.heldout(args.dir, args.action, getattr(args, "id", None),
                                               getattr(args, "files", None), shared=getattr(args, "shared", False),
                                               push=not getattr(args, "no_push", False),
-                                              fetch_first=getattr(args, "fetch", False)), render.heldout)
+                                              fetch_first=getattr(args, "fetch", False),
+                                              keep=getattr(args, "keep", False)), render.heldout)
 
 
 def cmd_waive(args: Namespace) -> int:

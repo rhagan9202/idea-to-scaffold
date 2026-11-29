@@ -139,11 +139,13 @@ class Policy:
     max_attempts: int = 2  # gate.max_attempts: how many tries an item gets before its brief --retry stops
     stale_days: int = 3  # gate.stale_days: a claim with no commit for this long shows as stale in its status
     acceptance_source: str = "store"  # gate.acceptance_source: where a briefed item's held-out tests must be
-    acceptance_run: str = "in-tree"  # gate.acceptance_run: black-box runs them outside the tree
+    acceptance_run: str = "in-tree"  # gate.acceptance_run: black-box runs them outside the tree, oracle there too
+    # and without importing the code (checks.run_check)
     acceptance_remote: str | None = None  # gate.acceptance_remote: the remote or URL the held-out store is on
     mutation: str = "off"  # gate.mutation: warn runs the test-strength check (mutation.py) in land and gate
     mutation_timeout: float = 120.0  # gate.mutation_timeout: seconds the test-strength check may take in all
     max_candidates: int = 3  # gate.max_candidates: how many branches its adopt takes for one item
+    check_tree: str = "scratch"  # gate.check_tree: worktree runs land's and gate's checks in the worktree (judge.py)
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -172,7 +174,8 @@ class Policy:
                    acceptance_remote=str(remote).strip() if isinstance(remote, str) and remote.strip() else None,
                    mutation="warn" if gate.get("mutation") == "warn" else "off",
                    mutation_timeout=_seconds(gate.get("mutation_timeout"), 120.0),
-                   max_candidates=_count(gate.get("max_candidates")) or 3)
+                   max_candidates=_count(gate.get("max_candidates")) or 3,
+                   check_tree="worktree" if gate.get("check_tree") == "worktree" else "scratch")
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")
@@ -389,7 +392,9 @@ def _pair_moves(top: Path, merge_base: str, changes: list[Change]) -> list[Chang
 # Test configuration a runner reads whether or not git ignores it, by name (`tamper.TEST_CONFIG_FILES`).
 HIDDEN_CONFIG_NAMES = ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "setup.py", "pyproject.toml",
                        "sitecustomize.py", "usercustomize.py", "*.pth", "package.json", ".mocharc*", "jest.config.*",
-                       "vitest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*")
+                       "vitest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*",
+                       "pytest.toml", ".pytest.toml", ".pytest.ini", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml",
+                       ".pnpmfile.cjs", ".node-options")
 # Folders that hold installed packages or tool caches, where such files are expected.
 INSTALL_DIRS = {"venv", "env", "site-packages", "dist-packages", "node_modules", "__pycache__"}
 
