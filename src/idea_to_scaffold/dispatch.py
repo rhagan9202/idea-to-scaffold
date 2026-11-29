@@ -227,7 +227,8 @@ def _retry(pkg: Package, ident: str, policy: gate.Policy) -> dict:
             "outcome": last.get("outcome"), "branch": last.get("branch"), "head": last.get("head"),
             "failing_checks": last.get("failing_checks") or last.get("checks") or [],
             "failing_tests": [t for t in tests if t not in hidden], "held_out_failed": len(hidden),
-            "findings": last.get("findings") or [], "messages": last.get("messages") or []}
+            "findings": last.get("findings") or [], "messages": last.get("messages") or [],
+            "errors": [e for e in last.get("errors") or [] if acceptance.strip("/") not in e]}
 
 
 def _rules(item, policy: gate.Policy, checks: list[dict], held: bool, review: bool) -> list[str]:
@@ -303,6 +304,8 @@ def _retry_text(ident: str, item, again: dict, rules: list[str]) -> str:
                       "aren't shown: they check the item's requirements, so re-read those (`its brief` lists them) "
                       "rather than guessing.")
     failed += [f"- {m}" for m in again["messages"]]
+    if again.get("errors"):
+        failed += ["- the errors, as the checks reported them:", *[f"  - {e}" for e in again["errors"]]]
     lines += failed or [f"- {again['outcome']}"]
     lines += ["", "## The rules, as before"]
     lines += [f"{n}. {rule}" for n, rule in enumerate(rules, 1)]

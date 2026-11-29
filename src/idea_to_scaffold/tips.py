@@ -36,8 +36,7 @@ def _tip(pkg: Package, claim: cl.Claim, entry: dict, v: View) -> dict:
     text = cl.read_at(pkg.root, ref, pkg.path_of(BACKLOG))
     item = next((i for i in parse_backlog(text) if i.id == claim.id), None) if text else None
     status = item.status if item else None
-    log = cl.git(pkg.root, "log", "-1", "--format=%h%x00%cI%x00%s", ref, check=False).split("\0")
-    last = {"commit": log[0], "date": log[1], "subject": log[2]} if len(log) == 3 else None
+    last = _last_commit(pkg, ref)
     planned = next((i for i in v.items if i.id == claim.id), None)
     waiting = blocked_by(planned, v.items) if planned else []
     candidates = [_candidate_tip(pkg, c, v.base) for c in claim.candidates] if v.base else []
@@ -72,10 +71,15 @@ def _candidate_tip(pkg: Package, cand: dict, base: str) -> dict:
     ref = cand["ref"]
     there = cl.ref_exists(pkg.root, ref)
     ahead = cl.ahead(pkg.root, ref, base) if there else 0
-    log = cl.git(pkg.root, "log", "-1", "--format=%h%x00%cI%x00%s", ref, check=False).split("\0") if there else []
-    return {**cand, "ahead": ahead, "exists": there,
-            "last_commit": {"commit": log[0], "date": log[1], "subject": log[2]} if len(log) == 3 else None,
+    return {**cand, "ahead": ahead, "exists": there, "last_commit": _last_commit(pkg, ref) if there else None,
             "conflicts_with_base": (cl.conflicting_files(pkg.root, base, ref) or []) if ahead else []}
+
+
+def _last_commit(pkg: Package, ref: str) -> dict | None:
+    """A branch's last commit: short and full hash (`sha`, which `its status` matches with the last land's), date
+    and subject."""
+    log = cl.git(pkg.root, "log", "-1", "--format=%h%x00%H%x00%cI%x00%s", ref, check=False).split("\0")
+    return {"commit": log[0], "sha": log[1], "date": log[2], "subject": log[3]} if len(log) == 4 else None
 
 
 def _add_conflicts(pkg: Package, base: str, claims: list[cl.Claim], out: list[dict]) -> None:

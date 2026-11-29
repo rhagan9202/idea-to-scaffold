@@ -7,7 +7,10 @@ done gate with the rules from the integration branch, which the branch can't cha
 the item's Verify, the test and lint commands, the item's held-out tests and red on parent. Land, and CI running
 `its gate`, are the only gates that cover every surface: the hooks and `its done` are pre-checks an agent can skip.
 
-The checks run in a throwaway worktree at REF, so the checkout `its gate` runs in is never changed. The item comes
+The checks run on the merge of REF into the base, built in a throwaway worktree as `its land` builds it (the shared
+pipeline, `pipeline.py`), so the checkout `its gate` runs in is never changed, and a branch is checked with what
+landed on the base after it forked (G6). A branch that is behind gets a `stale_base` note; one that conflicts with
+the base has no merge to check (`conflict`, exit 7). The item comes
 from `--id`, else the branch: a claim branch (`its/T-2.1-...`), a branch adopted here (`its adopt`), a T-n.m in the
 branch name (for HEAD in a pull request's CI, `GITHUB_HEAD_REF`), the item whose status the branch changes, or `[T-n.m]` in
 its commit messages. A branch that names no item has nothing to gate and passes, unless `--require-item`. In a pull
@@ -18,17 +21,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, ledger
-from .backlog import BACKLOG, BacklogItem, load_backlog, parse_backlog
-from .checks import RESULT_KINDS, Check, checks_for, result_findings, run_check
-from .contract import EXIT_CHECK_FAILED, EXIT_OK, EXIT_REFUSED, SCHEMA, WorkError
-from .gating import changed_tests, red_on_parent
+from . import gate, gitx, heldout, ledger, pipeline
+from .backlog import BACKLOG, load_backlog, parse_backlog
+from .checks import Check
+from .contract import EXIT_CHECK_FAILED, EXIT_NOT_LANDED, EXIT_OK, EXIT_REFUSED, SCHEMA, WorkError
 from .package import Package
 from .view import integration_branch, remote_of
 
@@ -163,7 +163,8 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
     if closed:
         out.update(closed)
     else:
-        out = {**out, **_run(pkg, ident, inspection, head, verify=verify and pkg.repo_layout, on_check=on_check)}
+        out = {**out, **_run(pkg, ident, inspection, base_ref, head, branch, verify=verify and pkg.repo_layout,
+                             on_check=on_check)}
     failed = not out["passed"] and out["reason"] in ledger.FAILURES
     why = out["findings"] or [{"message": out["message"]}]
     try:
@@ -171,13 +172,15 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
                       findings=sorted({f["kind"] for f in out["findings"]}) or None,
                       checks=[c["name"] for c in out["checks"] if not c["passed"]] or None,
                       attempt=len(ledger.failures(pkg, ident)) + 1 if failed else None,
-                      **(ledger.failure_fields(out["checks"], why) if failed else {}))
+                      **(ledger.failure_fields(out["checks"], why, acceptance=inspection.policy.acceptance)
+                         if failed else {}))
     except (OSError, gitx.GitError):
         pass
     if not show_held_out:
         folder = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip() + inspection.policy.acceptance
-        out["checks"] = [heldout.redacted(c, folder) if c["name"] == "acceptance" and not c["passed"] else c
-                         for c in out["checks"]]
+        acceptance = inspection.policy.acceptance
+        out["checks"] = [heldout.redacted(c, folder, acceptance) if heldout.shows_held_out(c, folder, acceptance)
+                         else c for c in out["checks"]]
     return out
 
 
@@ -197,78 +200,60 @@ def _closed(inspection: gate.Inspection, base: str) -> dict | None:
     return None
 
 
-def _run(pkg: Package, ident: str, inspection: gate.Inspection, head: str, *, verify: bool,
-         on_check: Callable[[str, Check], None] | None) -> dict:
-    """The findings, then the checks in a throwaway worktree at `head`: what land would run on the merge."""
-    blocking = inspection.blocking()
-    if blocking:
-        tests = [f for f in blocking if f["kind"] in gate.TEST_KINDS]
-        return _verdict(inspection, gate.refusal(blocking), (tests or blocking)[0]["message"], blocking)
+def _run(pkg: Package, ident: str, inspection: gate.Inspection, base: str, head: str, branch: str | None, *,
+         verify: bool, on_check: Callable[[str, Check], None] | None) -> dict:
+    """The diff's findings, then the checks on the merge of `head` into `base`, built in a throwaway worktree as
+    `its land` builds it: a branch is checked with what landed after it forked, not only its own tip (G6)."""
+    refused = pipeline.refusal(inspection)
+    if refused:
+        return _verdict(inspection, refused["reason"], refused["message"], refused["findings"])
+    root = pkg.root
+    behind = int(gitx.out(root, "rev-list", "--count", f"{head}..{base}", check=False).strip() or 0)
+    merge = {"base": gitx.out(root, "rev-parse", base, check=False).strip() or None, "head": head, "behind": behind}
+    if behind:
+        inspection.add({"kind": "stale_base", "behind": behind,
+                        "message": f"{branch or head[:10]} is {behind} commit(s) behind {base}; the gate checked it "
+                                   f"merged into {base}, as land will, so merge {base} into it to see the same "
+                                   "result where you work"})
     if not verify:
         return {**_verdict(inspection, None, f"{ident} passes the done gate's checks of the change (no commands ran)"),
-                "checks_skipped": "--no-verify" if pkg.repo_layout else "this is a planning package"}
-    root = pkg.root
+                "checks_skipped": "--no-verify" if pkg.repo_layout else "this is a planning package", "merge": merge}
     prefix = gitx.out(root, "rev-parse", "--show-prefix", check=False).strip()
-    scratch = Path(tempfile.mkdtemp(prefix="its-gate-"))
-    tree = scratch / "head"
-    if gitx.run(cl.toplevel(root), "worktree", "add", "--detach", "--quiet", str(tree), head).returncode != 0:
-        shutil.rmtree(scratch, ignore_errors=True)
-        raise WorkError("git_error", f"couldn't create a worktree at {head} to run the checks in")
     try:
-        here = tree / prefix if prefix else tree
-        policy = inspection.policy
-        item: BacklogItem = inspection.planned
-        plan = checks_for(pkg, item, inspection.verify_command, policy.commands, acceptance=True)
-        folder = prefix + policy.acceptance
-        done = heldout.done_ids(load_backlog(Package.load(here))) | {ident}  # the gated item counts as done
-        try:
-            held = heldout.show_for(tree, folder, done)
-        except gitx.GitError as exc:
-            raise WorkError("git_error", str(exc)) from exc
-        if held is not None and not held["runs"]:
-            plan = [c for c in plan if c.name != "acceptance"]
-        checks: list[dict] = []
-        if policy.commands.get("setup") and plan:  # a fresh worktree has no installed dependencies yet
-            setup = run_check(Check("setup", policy.commands["setup"]), here, policy.run)
-            if not setup["passed"]:
-                return {**_verdict(inspection, "check_failed", f"setup ({setup['command']}) failed"),
-                        "checks": [setup], "held_out": held}
-        for check in plan:
-            if on_check:
-                on_check(ident, check)
-            checks.append(run_check(check, here, policy.run))
-            if not checks[-1]["passed"]:
-                failed = checks[-1]
-                items = heldout.failing_items(failed, folder) if check.name == "acceptance" else []
-                why = f"{check.name} ({failed['command']}) failed" + (
-                    f": the held-out tests of {', '.join(items)}" if items else "")
-                return {**_verdict(inspection, "check_failed", why), "checks": checks, "held_out": held,
-                        "held_out_failed": items or None}
-        for finding in result_findings(checks, changed_tests(pkg, inspection)):
-            inspection.add(finding)
-        refused = [f for f in inspection.blocking() if f["kind"] in RESULT_KINDS]
-        if refused:
-            return {**_verdict(inspection, "test_changes", refused[0]["message"], refused), "checks": checks,
-                    "held_out": held}
-        red = red_on_parent(pkg, ident, inspection, inspection.verify_command)
-        refused = [f for f in inspection.blocking() if f["kind"] == "tests_pass_on_parent"]
-        if refused:
-            return {**_verdict(inspection, "test_changes", refused[0]["message"], refused), "checks": checks,
-                    "held_out": held, "red_on_parent": red}
-        return {**_verdict(inspection, None, f"{ident} passes the done gate"), "checks": checks, "held_out": held,
-                "red_on_parent": red}
-    finally:
-        gitx.run(cl.toplevel(root), "worktree", "remove", "--force", str(tree))
-        shutil.rmtree(scratch, ignore_errors=True)
-        gitx.run(cl.toplevel(root), "worktree", "prune")
+        with pipeline.scratch(root, merge["base"] or base, "gate") as (tree, here):
+            merged = pipeline.merge_into(tree, prefix, head, f"its gate: {ident} merged into {base}",
+                                         pipeline.generated_files(pkg), identity=True)
+            if merged:
+                files = merged.get("files") or []
+                return {**_verdict(inspection, "conflict",
+                                   f"{branch or head[:10]} conflicts with {base}" + (f" in {', '.join(files)}" if files
+                                                                                      else "")
+                                   + f", so there is no merge to check; merge {base} into it and resolve them"),
+                        "files": files, "merge": merge}
+            done = heldout.done_ids(load_backlog(Package.load(here))) | {ident}  # the gated item counts as done
+            outcome = pipeline.run_checks(pkg, ident, inspection, inspection.planned, here, tree=tree, acceptance=True,
+                                          done=done, on_check=(lambda c: on_check(ident, c)) if on_check else None)
+    except gitx.GitError as exc:
+        raise WorkError("git_error", f"couldn't check {ident} merged into {base}: {exc}") from exc
+    if outcome["reason"] == "git_error":
+        raise WorkError("git_error", outcome["message"])
+    message = outcome["message"]
+    if outcome["reason"] == "check_failed" and outcome.get("held_out_failed"):
+        message += f": the held-out tests of {', '.join(outcome['held_out_failed'])}"
+    out = {**_verdict(inspection, outcome["reason"], message, outcome["findings"]), "checks": outcome["checks"],
+           "held_out": outcome.get("held_out"), "red_on_parent": outcome.get("red_on_parent"), "merge": merge}
+    if outcome.get("held_out_failed"):
+        out["held_out_failed"] = outcome["held_out_failed"]
+    return out
 
 
 def exit_code(payload: dict) -> int:
-    """What `its gate` exits with: 0 when it passed, 5 when a check failed (the work isn't right yet), 12 when the
-    gate refused the change itself (or found no item with `--require-item`)."""
+    """What `its gate` exits with: 0 when it passed, 5 when a check failed (the work isn't right yet), 7 when the
+    branch conflicts with its base (there is no merge to check), 12 when the gate refused the change itself (or
+    found no item with `--require-item`)."""
     if payload["passed"]:
         return EXIT_OK
-    return EXIT_CHECK_FAILED if payload["reason"] == "check_failed" else EXIT_REFUSED
+    return {"check_failed": EXIT_CHECK_FAILED, "conflict": EXIT_NOT_LANDED}.get(payload["reason"], EXIT_REFUSED)
 
 
 def _verdict(inspection: gate.Inspection, reason: str | None, message: str, findings: list[dict] | None = None) -> dict:

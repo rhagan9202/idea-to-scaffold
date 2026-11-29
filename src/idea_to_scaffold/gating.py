@@ -22,7 +22,10 @@ from .view import integration_branch, remote_of
 
 def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_command: str | None) -> dict | None:
     """Run the branch's new and changed tests against the code they forked from. A test that passes there doesn't
-    show that the change does anything, so that is a finding (`tests_pass_on_parent`).
+    show that the change does anything, so that is a finding (`tests_pass_on_parent`). Only a failed test counts as
+    red: a run that fails only because the tests can't be collected on the parent (an ImportError of what the change
+    adds) shows nothing either way, so it is `red: false` with a note (`red_by_import_only`), and whether the tests
+    assert anything is for `test_without_assertion` to say (G5).
 
     The parent is checked out in a throwaway worktree, the branch's versions of its changed test files are copied
     in, `commands.setup` runs, then the item's Verify command (or `commands.test` when Verify isn't a command). It
@@ -74,8 +77,18 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
             "kind": "tests_pass_on_parent", "files": files, "command": command,
             "message": f"the branch's new or changed tests ({', '.join(files)}) also pass on the code before the "
                        f"change ({inspection.merge_base[:10]}), so they don't show {ident} works"})
+    summary = result.get("results") or {}
+    import_only = bool(not result["passed"] and summary.get("report") and not summary.get("failed")
+                       and summary.get("errors"))
+    if import_only:  # nothing failed: the tests couldn't be collected (an import of what the change adds)
+        inspection.add({
+            "kind": "red_by_import_only", "files": files, "command": command, "errors": summary["errors"],
+            "message": f"the branch's new or changed tests ({', '.join(files)}) fail on the code before the change "
+                       f"only because they can't be collected there ({summary['errors']} error(s), no failed test), "
+                       "which shows the change adds what they import, not that they check what it does"})
     return {"ran": True, "passed_on_parent": result["passed"], "command": command, "files": files,
-            "exit_code": result["exit_code"]}
+            "exit_code": result["exit_code"], "red": not result["passed"] and not import_only,
+            "import_only": import_only}
 
 
 def changed_tests(pkg: Package, inspection: gate.Inspection) -> set[str]:

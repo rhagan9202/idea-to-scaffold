@@ -40,7 +40,7 @@ from .done import done as mark_done
 from .done import verify as verify_item
 from .done import verify_many
 from .drift import drift as drift_payload
-from .gate import REFUSALS  # noqa: F401 - the refusals' error codes, for the CLI's text
+from .gate import NOTES, REFUSALS  # noqa: F401 - the refusals' error codes and the notes, for the CLI's text
 from .hooks import hook_agents, hook_dir, install_hooks, parse_event
 from .hooks import stop_hook as decide_stop
 from .ids import TASK_PATTERN  # noqa: F401 - the CLI tells an item from a folder by it
@@ -311,13 +311,14 @@ def start(where: str | Path, ident: str | None, *, pick_next: bool = False, fetc
 
 @_service
 def done(where: str | Path, ident: str | None, *, result: str | None = None, verify: bool = True,
-         check_only: bool = False, push: bool | None = None, on_check: OnCheck | None = None,
+         check_only: bool = False, clean: bool = False, push: bool | None = None, on_check: OnCheck | None = None,
          allow_test_changes: str | None = None, allow_outside_touches: str | None = None) -> Outcome:
     """Run the item's checks and mark it done; with `result`, act on a headless run's result file instead, which
-    may block the item rather than finish it."""
+    may block the item rather than finish it. `clean` runs the checks in a throwaway worktree of what a commit would
+    hold, as land does."""
     pkg = package(where)
     _no_allow_flags(allow_test_changes, allow_outside_touches)
-    options = {"verify": verify, "check_only": check_only, "on_check": on_check}
+    options = {"verify": verify, "check_only": check_only, "clean": clean, "on_check": on_check}
     if result:
         return Outcome(edits.apply_result(pkg, ident, result, push=push, **options))
     return Outcome(mark_done(pkg, ident, **options))

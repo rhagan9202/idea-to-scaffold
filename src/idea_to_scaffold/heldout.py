@@ -58,26 +58,63 @@ def show_for(worktree: Path, folder: str, done: set[str]) -> dict | None:
     return {"folder": folder, "included": [n for n in names if n in done], "left_out": hidden, "runs": files}
 
 
+def hide(worktree: Path, folder: str) -> None:
+    """Leave the whole acceptance folder out of `worktree`, as `its start --worktree` leaves it out of an agent's:
+    what `its done --clean` checks in. Raises gitx.GitError if git can't do it."""
+    proc = gitx.run(worktree, "sparse-checkout", "set", "--no-cone", "/*", f"!/{folder.rstrip('/')}/")
+    if proc.returncode != 0:
+        raise gitx.GitError(f"couldn't leave held-out tests out of {worktree}: {proc.stderr.strip()}")
+
+
 COUNTS = ("runner", "report", "tests", "passed", "failed", "errors", "skipped")
 
 
-def redacted(check: dict, folder: str) -> dict:
+def redacted(check: dict, folder: str, acceptance: str | None = None) -> dict:
     """A failed held-out check as an agent may see it: how many tests failed and whose, but not their names or
     output, which hold the expected values. `its gate` prints this in CI, whose log the agent that pushed the branch
-    can read (and an agent fixing a pull request until CI is green does read it)."""
+    can read (and an agent fixing a pull request until CI is green does read it). A test command that ran held-out
+    tests too keeps the names of its other failing tests. `acceptance` is the folder package-relative, as a test
+    report names it."""
     results = check.get("results")
     items = failing_items(check, folder)
     whose = f" of {', '.join(items)}" if items else ""
-    if isinstance(results, dict) and results.get("report"):
+    others: list[str] = []
+    if isinstance(results, dict) and results.get("report") and check.get("name") != "acceptance":
+        failed = results.get("failed_tests") or []
+        held = _held_out_tests(failed, (folder, acceptance or folder))
+        others = [t for t in failed if t not in held]
+        what = f"{len(held)} held-out test(s)"
+    elif isinstance(results, dict) and results.get("report"):
         what = f"{results.get('failed', 0) + results.get('errors', 0)} of {results.get('tests', 0)} held-out test(s)"
     else:
         what = "the held-out tests"
     out = {**check, "held_out_hidden": True,
            "output": f"[its] {what}{whose} failed. Their names and output are hidden, because they hold the expected "
-                     "values: re-read the item's requirements. The lead sees them with its gate --show-held-out."}
+                     "values: re-read the item's requirements. The lead sees them with its gate --show-held-out."
+                     + (f" Other failing tests: {', '.join(others)}." if others else "")}
     if isinstance(results, dict):
         out["results"] = {k: results[k] for k in COUNTS if k in results}
     return out
+
+
+def shows_held_out(check: dict, *folders: str) -> bool:
+    """Whether a failed check's output may show held-out tests' expected values: the acceptance check, or a test
+    command that ran the held-out tests too (`pytest` collects the acceptance folder of every item done on the
+    merge) and failed in one of them, or that wrote no report and names the folder in its output. `folders` are the
+    acceptance folder as the report may name it (repository- and package-relative)."""
+    if check.get("passed"):
+        return False
+    if check.get("name") == "acceptance":
+        return True
+    results = check.get("results") if isinstance(check.get("results"), dict) else {}
+    if results.get("report"):
+        return bool(_held_out_tests(results.get("failed_tests") or [], folders))
+    return any(f.strip("/") in str(check.get("output") or "") for f in folders if f)
+
+
+def _held_out_tests(tests: list[str], folders: tuple[str, ...]) -> list[str]:
+    tails = {"/" + f.strip("/") + "/" for f in folders if f}
+    return [t for t in tests if any(tail in "/" + t.split("::", 1)[0] for tail in tails)]
 
 
 def ignored_folders(pkg_root: Path, acceptance: str, items: list[BacklogItem]) -> list[str]:

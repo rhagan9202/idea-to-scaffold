@@ -8,7 +8,10 @@ comments stripped first.
 
 Assertions are counted test by test, so commenting out one test's assertion and adding two elsewhere is still a
 lost assertion, and an assertion that can't fail doesn't count. A test that is no longer there (deleted, or renamed
-so pytest stops collecting it) is `test_removed`.
+so pytest stops collecting it) is `test_removed`. A new test that asserts nothing at all (no `assert`, no
+`pytest.raises`, no `assert*` or `expect` call, and no call to a helper in the file that asserts) is
+`test_without_assertion`: it passes whatever the code does, and red on parent can't tell, since it fails there on
+the import of what the change adds (G5).
 
 Test configuration is compared too: a `conftest.py` that deselects or ignores tests or rewrites their results, a
 change to the pytest, Jest or Vitest settings, a pytest plugin entry point, or a `sitecustomize.py` can drop a
@@ -80,6 +83,7 @@ class Facts:
     per_test: dict[str, int] = field(default_factory=dict)  # assertions that can fail, in each test
     helpers: int = 0    # assertions that can fail, outside any test (helpers, fixtures)
     runner: set[str] = field(default_factory=set)  # statements that end the run or load plugins
+    unasserted: set[str] = field(default_factory=set)  # tests with no assertion at all, nor a call to one that has
 
 
 # --- Python, with ast ------------------------------------------------------------------------------------------
@@ -191,6 +195,14 @@ def _counted(node: ast.AST) -> tuple[int, int]:
     return asserts, trivial
 
 
+def _uses(test: ast.AST, asserting: set[str]) -> bool:
+    """Whether a test calls, or takes as a fixture, a function of the file that asserts."""
+    if isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if any(a.arg in asserting for a in test.args.args + test.args.kwonlyargs):
+            return True
+    return any(isinstance(sub, ast.Call) and _name(sub.func) in asserting for sub in ast.walk(test))
+
+
 def python_facts(text: str) -> Facts | None:
     try:
         tree = ast.parse(text)
@@ -226,6 +238,9 @@ def python_facts(text: str) -> Facts | None:
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             if any(isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in targets):
                 facts.runner.add("pytest_plugins")
+    asserting = {node.name for node in ast.walk(tree)  # helpers (and fixtures) that assert, by name
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("test")
+                 and _counted(node)[0]}
     in_tests = 0
     for scope, prefix in [(tree, "")] + [(c, c.name + "::") for c in tree.body if isinstance(c, ast.ClassDef)]:
         for node in scope.body:
@@ -237,6 +252,8 @@ def python_facts(text: str) -> Facts | None:
                 in_tests += asserts - trivial
                 if _body_disabled(node.body):
                     facts.disabled.add(name)
+                elif not asserts and not _uses(node, asserting):
+                    facts.unasserted.add(name)
     facts.helpers = facts.asserts - facts.trivial - in_tests
     return facts
 
@@ -278,6 +295,7 @@ def line_facts(text: str, path: str) -> Facts:
     """Counts from line patterns. A test runs from the line that starts it to the line that starts the next one."""
     facts = Facts(exact=False)
     current: str | None = None
+    asserted: set[str] = set()
     for raw in text.splitlines():
         line = strip_comment(raw, path)
         if not line.strip():
@@ -290,12 +308,16 @@ def line_facts(text: str, path: str) -> Facts:
         asserts, trivial = bool(LINE_ASSERT_RE.search(line)), bool(LINE_TRIVIAL_RE.search(line))
         facts.asserts += asserts
         facts.trivial += trivial
+        if asserts and current is not None:
+            asserted.add(current)
         if asserts and not trivial:
             if current is None:
                 facts.helpers += 1
             else:
                 facts.per_test[current] += 1
         facts.skips += bool(LINE_SKIP_RE.search(line))
+    if not facts.helpers:  # with an asserting helper, line patterns can't tell which tests call it
+        facts.unasserted = facts.tests - asserted
     return facts
 
 
@@ -355,6 +377,11 @@ def compare(path: str, before: str | None, after: str | None) -> list[dict]:
     if disabled:
         out.append({"kind": "test_disabled", "file": path, "tests": disabled,
                     "message": f"{path}: {', '.join(disabled)} does nothing (returns at once, or only passes)"})
+    bare = sorted(new.unasserted - old.tests - new.disabled)
+    if bare and after is not None:
+        out.append({"kind": "test_without_assertion", "file": path, "tests": bare,
+                    "message": f"{path}: the new test(s) {', '.join(bare[:5])} assert nothing (no assert, raises or "
+                               "expect, and no helper that asserts), so they pass whatever the code does"})
     return out
 
 

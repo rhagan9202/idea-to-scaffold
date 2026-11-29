@@ -321,6 +321,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("dir", nargs="?", default=".", help=dir_help)
     s.add_argument("--no-verify", action="store_true", help="don't run Verify, test and lint first")
     s.add_argument("--check", action="store_true", help="run every check but leave the status alone (exit 5 if any fails, 12 if refused)")
+    s.add_argument("--clean", action="store_true",
+                   help="run the checks in a throwaway worktree of what a commit would hold, as land does (it does "
+                        "anyway when git ignores files under the item's Touches or the test paths)")
     s.add_argument("--result", metavar="FILE",
                    help="act on a headless agent's result JSON: done runs the checks, blocked or needs_human blocks "
                         "it; in a claim checkout the work is then committed and the branch pushed")
