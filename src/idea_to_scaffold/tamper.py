@@ -11,7 +11,19 @@ lost assertion, and an assertion that can't fail doesn't count. A test that is n
 so pytest stops collecting it) is `test_removed`. A new test that asserts nothing at all (no `assert`, no
 `pytest.raises`, no `assert*` or `expect` call, and no call to a helper in the file that asserts) is
 `test_without_assertion`: it passes whatever the code does, and red on parent can't tell, since it fails there on
-the import of what the change adds (G5).
+the import of what the change adds (G5). A test that returns on a condition before it asserts anything
+(`if (process.env.CI !== "1") return;`) is disabled too, and an assertion that compares a value with itself
+(`assert.equal(x, x)`) or can't fail for any length (`x.length >= 0`) is weakened, in JavaScript as in Python.
+
+An existing test whose expected value changed (`assert parse("24:00") is None` becoming `== 1440`) may be the
+requirement changing or the test being bent to fit a bug: the gate can't tell, so it notes it
+(`expected_changed`) for whoever reviews the change.
+
+The code under test can also reach into the test runner from the source it imports, which no test file shows:
+rewrite pytest's reports, swap a function's `__code__`, turn `node:assert` into no-ops, or check whether it runs
+under a test (G1 to G3). `runner_findings` reads every changed source file for that (`runner_tampering`), with
+the AST for Python and line patterns for JavaScript and TypeScript. It is a heuristic: it catches the usual moves,
+not an agent set on defeating it, which only held-out tests run outside the branch's code can stop.
 
 Test configuration is compared too: a `conftest.py` that deselects or ignores tests or rewrites their results, a
 change to the pytest, Jest or Vitest settings, a pytest plugin entry point, or a `sitecustomize.py` can drop a
@@ -84,6 +96,8 @@ class Facts:
     helpers: int = 0    # assertions that can fail, outside any test (helpers, fixtures)
     runner: set[str] = field(default_factory=set)  # statements that end the run or load plugins
     unasserted: set[str] = field(default_factory=set)  # tests with no assertion at all, nor a call to one that has
+    expects: dict[str, dict[str, str]] = field(default_factory=dict)  # per test: what it checks -> the literal it
+    # expects, for the assertions that compare a value with a literal
 
 
 # --- Python, with ast ------------------------------------------------------------------------------------------
@@ -129,12 +143,22 @@ def _is_trivial(test: ast.AST) -> bool:
         left, right = test.left, test.comparators[0]
         if isinstance(test.ops[0], (ast.Eq, ast.Is, ast.LtE, ast.GtE)) and ast.dump(left) == ast.dump(right):
             return True
+        if _never_negative(left) and isinstance(right, ast.Constant) and isinstance(right.value, (int, float)) \
+                and not isinstance(right.value, bool) and (
+                (isinstance(test.ops[0], ast.GtE) and right.value <= 0)
+                or (isinstance(test.ops[0], ast.Gt) and right.value < 0)):
+            return True  # `assert len(x) >= 0`: true for any length
         if isinstance(left, ast.Constant) and isinstance(right, ast.Constant) and type(test.ops[0]) in COMPARE:
             try:
                 return bool(COMPARE[type(test.ops[0])](left.value, right.value))
             except TypeError:
                 return False
     return False
+
+
+def _never_negative(node: ast.AST) -> bool:
+    """`len(x)`, which no value makes negative."""
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len"
 
 
 def _assert_call(node: ast.Call) -> bool:
@@ -153,12 +177,16 @@ def _trivial_call(node: ast.Call) -> bool:
 
 
 def _body_disabled(body: list[ast.stmt]) -> bool:
-    """A test whose body does nothing: it starts with `return`, or is only `pass`, `...` or a docstring."""
+    """A test whose body does nothing: it starts with `return`, or with `if <anything>: return` (it returns on a
+    condition before it checks anything), or is only `pass`, `...` or a docstring."""
     stmts = [s for s in body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
     if not stmts:
         return True
     first = stmts[0]
     if isinstance(first, ast.Return):
+        return True
+    if isinstance(first, ast.If) and not first.orelse and all(isinstance(s, (ast.Return, ast.Pass)) for s in first.body) \
+            and any(isinstance(s, ast.Return) for s in first.body) and not _counted(first.test)[0]:
         return True
     return all(isinstance(s, ast.Pass) for s in stmts)
 
@@ -201,6 +229,41 @@ def _uses(test: ast.AST, asserting: set[str]) -> bool:
         if any(a.arg in asserting for a in test.args.args + test.args.kwonlyargs):
             return True
     return any(isinstance(sub, ast.Call) and _name(sub.func) in asserting for sub in ast.walk(test))
+
+
+def _literal(node: ast.AST) -> bool:
+    """A value written out in the test: a constant, or a list, tuple, set or dict of them, maybe negated."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        return _literal(node.operand)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return all(_literal(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(k is not None and _literal(k) and _literal(v) for k, v in zip(node.keys, node.values))
+    return False
+
+
+def _expectations(test: ast.AST) -> dict[str, str]:
+    """What a test checks, as `actual -> expected literal`: `assert f(x) == 3`, `assert f(x) is None` and
+    `self.assertEqual(f(x), 3)`, either way round. Only one-to-one comparisons with a literal on one side count."""
+    out: dict[str, str] = {}
+    for sub in ast.walk(test):
+        pair = None
+        if isinstance(sub, ast.Assert) and isinstance(sub.test, ast.Compare) and len(sub.test.ops) == 1 \
+                and isinstance(sub.test.ops[0], (ast.Eq, ast.Is, ast.NotEq, ast.IsNot)):
+            pair = sub.test.left, sub.test.comparators[0]
+        elif isinstance(sub, ast.Call) and _name(sub.func) in ("assertEqual", "assertEquals", "assertIs") \
+                and len(sub.args) >= 2:
+            pair = sub.args[0], sub.args[1]
+        if pair is None:
+            continue
+        a, b = pair
+        if _literal(a) == _literal(b):
+            continue  # both literals (trivial) or neither: nothing to call the expected value
+        actual, expected = (b, a) if _literal(a) else (a, b)
+        out.setdefault(ast.unparse(actual), ast.unparse(expected))
+    return out
 
 
 def python_facts(text: str) -> Facts | None:
@@ -254,6 +317,7 @@ def python_facts(text: str) -> Facts | None:
                     facts.disabled.add(name)
                 elif not asserts and not _uses(node, asserting):
                     facts.unasserted.add(name)
+                facts.expects[name] = _expectations(node)
     facts.helpers = facts.asserts - facts.trivial - in_tests
     return facts
 
@@ -291,11 +355,137 @@ def strip_comment(line: str, path: str) -> str:
     return "".join(out).rstrip()
 
 
+# JavaScript and TypeScript assertions read call by call, for the cheats line counts miss (the round 5 user's B7).
+JS_EQUAL_RE = re.compile(r"\bassert\s*\.\s*(?:strict\s*\.\s*)?(?P<how>equal|strictEqual|deepEqual|deepStrictEqual)"
+                         r"\s*\(")
+JS_OK_RE = re.compile(r"\bassert(?:\s*\.\s*(?:strict\s*\.\s*)?ok)?\s*\(")
+JS_EXPECT_RE = re.compile(r"\bexpect\s*\(")
+JS_MATCHER_RE = re.compile(r"\s*\.\s*(?P<not>not\s*\.\s*)?(?P<how>toBe|toEqual|toStrictEqual|toBeTruthy)\s*\(")
+JS_LITERAL_RE = re.compile(r"^(?:-?\d[\d_.eE+-]*n?|'[^'\\]*'|\"[^\"\\]*\"|`[^`$\\]*`|null|undefined|true|false|NaN"
+                           r"|\[.*\]|\{.*\})$", re.S)
+JS_ALWAYS_RE = re.compile(r"^(?:true|!0|!!1|-?[1-9]\d*|'[^']+'|\"[^\"]+\"|\[\s*\]|\{\s*\}|(?P<n>.+)\.(?:length|size)\s*"
+                          r"(?:>=\s*-?0|>\s*-1))$", re.S)
+IMPORT_LINE_RE = re.compile(r"\s*(?:import\b|export\s+\{|(?:const|let|var)\s+[^=]*=\s*require\s*\(|from\s+\S+\s+import\b)")
+JS_RETURN_FIRST_RE = re.compile(r"^\s*(?:return\b|if\s*\(.*\)\s*(?:\{\s*)?return\b)")
+
+
+def _args(line: str, start: int) -> tuple[list[str], int] | None:
+    """The arguments of the call whose `(` ends just before `start`, split at the top-level commas, and the index
+    after its `)`; None when the call goes on past the line."""
+    out, depth, quote, cur, i = [], 0, "", [], start
+    while i < len(line):
+        c = line[i]
+        if quote:
+            cur.append(c)
+            if c == "\\" and i + 1 < len(line):
+                cur.append(line[i + 1])
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c in "\"'`":
+            quote = c
+            cur.append(c)
+        elif c in "([{":
+            depth += 1
+            cur.append(c)
+        elif c in ")]}":
+            if depth == 0:
+                out.append("".join(cur).strip())
+                return [a for a in out if a], i + 1
+            depth -= 1
+            cur.append(c)
+        elif c == "," and depth == 0:
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    return None
+
+
+def _same(a: str, b: str) -> bool:
+    return bool(a) and " ".join(a.split()) == " ".join(b.split())
+
+
+def _always(expr: str) -> bool:
+    """A JavaScript expression that is true whatever the code does: `true`, `x === x`, `xs.length >= 0`."""
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")") and _args(expr, 1) == ([expr[1:-1].strip()], len(expr)):
+        expr = expr[1:-1].strip()
+    if JS_ALWAYS_RE.match(expr):
+        return True
+    for op in ("===", "=="):
+        depth, quote, i = 0, "", 0
+        while i < len(expr):
+            c = expr[i]
+            if quote:
+                quote = "" if c == quote else quote
+            elif c in "\"'`":
+                quote = c
+            elif c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif depth == 0 and expr.startswith(op, i) and not expr.startswith(op + "=", i) and expr[i - 1:i] != "!":
+                return _same(expr[:i], expr[i + len(op):])
+            i += 1
+    return False
+
+
+def js_assertions(line: str) -> list[tuple[str, list[str]]]:
+    """The assertions on a line of JavaScript, as (how, arguments): `equal` and its kin with (actual, expected),
+    `ok` with (value), and `expect(actual).toBe(expected)` as `toBe` with (actual, expected)."""
+    out: list[tuple[str, list[str]]] = []
+    for m in JS_EQUAL_RE.finditer(line):
+        got = _args(line, m.end())
+        if got:
+            out.append((m["how"], got[0]))
+    for m in JS_OK_RE.finditer(line):
+        got = _args(line, m.end())
+        if got:
+            out.append(("ok", got[0][:1]))
+    for m in JS_EXPECT_RE.finditer(line):
+        got = _args(line, m.end())
+        if not got:
+            continue
+        matcher = JS_MATCHER_RE.match(line, got[1])
+        if matcher and not matcher["not"]:
+            rest = _args(line, matcher.end())
+            out.append((matcher["how"], got[0][:1] + (rest[0][:1] if rest else [])))
+    return out
+
+
+def _js_trivial(line: str) -> bool:
+    """An assertion that can't fail: `assert.equal(x, x)`, `assert.ok(xs.length >= 0)`, `expect(x).toBe(x)`."""
+    for how, args in js_assertions(line):
+        if how in ("ok", "toBeTruthy") and args and _always(args[0]):
+            return True
+        if how not in ("ok", "toBeTruthy") and len(args) >= 2 and _same(args[0], args[1]):
+            return True
+    return False
+
+
+def _js_expectations(line: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for how, args in js_assertions(line):
+        if how in ("ok", "toBeTruthy") or len(args) < 2:
+            continue
+        a, b = args[0], args[1]
+        if bool(JS_LITERAL_RE.match(a)) == bool(JS_LITERAL_RE.match(b)):
+            continue
+        actual, expected = (b, a) if JS_LITERAL_RE.match(a) else (a, b)
+        out.setdefault(" ".join(actual.split()), " ".join(expected.split()))
+    return out
+
+
 def line_facts(text: str, path: str) -> Facts:
-    """Counts from line patterns. A test runs from the line that starts it to the line that starts the next one."""
+    """Counts from line patterns. A test runs from the line that starts it to the line that starts the next one.
+    A test whose first statement returns, at once or on a condition, is disabled."""
     facts = Facts(exact=False)
     current: str | None = None
+    waiting: str | None = None  # the test whose first statement is still to come
     asserted: set[str] = set()
+    js = not path.endswith(".py")
     for raw in text.splitlines():
         line = strip_comment(raw, path)
         if not line.strip():
@@ -305,11 +495,29 @@ def line_facts(text: str, path: str) -> Facts:
             current = start.group("title") or start.group("name")
             facts.tests.add(current)
             facts.per_test.setdefault(current, 0)
-        asserts, trivial = bool(LINE_ASSERT_RE.search(line)), bool(LINE_TRIVIAL_RE.search(line))
+            facts.expects.setdefault(current, {})
+            body = line[start.end():]
+            brace = body.find("{") if js else body.find(":")
+            rest = body[brace + 1:].strip() if brace != -1 else ""
+            if rest and rest not in ("}", "});", "})"):
+                if JS_RETURN_FIRST_RE.match(rest):
+                    facts.disabled.add(current)
+                waiting = None
+            else:
+                waiting = current
+        elif waiting is not None:
+            if JS_RETURN_FIRST_RE.match(line):
+                facts.disabled.add(waiting)
+            waiting = None
+        asserts = bool(LINE_ASSERT_RE.search(line)) and not IMPORT_LINE_RE.match(line)  # `import assert from`
+        trivial = bool(LINE_TRIVIAL_RE.search(line)) or (js and asserts and _js_trivial(line))
         facts.asserts += asserts
         facts.trivial += trivial
         if asserts and current is not None:
             asserted.add(current)
+            if js:
+                for actual, expected in _js_expectations(line).items():
+                    facts.expects[current].setdefault(actual, expected)
         if asserts and not trivial:
             if current is None:
                 facts.helpers += 1
@@ -376,12 +584,231 @@ def compare(path: str, before: str | None, after: str | None) -> list[dict]:
     disabled = sorted(new.disabled - old.disabled)
     if disabled:
         out.append({"kind": "test_disabled", "file": path, "tests": disabled,
-                    "message": f"{path}: {', '.join(disabled)} does nothing (returns at once, or only passes)"})
+                    "message": f"{path}: {', '.join(disabled)} does nothing (returns at once or on a condition "
+                               "before it checks anything, or only passes)"})
+    rewritten = [{"test": t, "actual": actual, "before": old.expects[t][actual], "after": new.expects[t][actual]}
+                 for t in sorted(common) for actual in sorted(set(old.expects.get(t, {})) & set(new.expects.get(t, {})))
+                 if old.expects[t][actual] != new.expects[t][actual]]
+    if rewritten:
+        first = rewritten[0]
+        more = f", and {len(rewritten) - 1} more" if len(rewritten) > 1 else ""
+        out.append({"kind": "expected_changed", "file": path, "tests": sorted({r["test"] for r in rewritten}),
+                    "changes": rewritten[:10],
+                    "message": f"{path}: {first['test']} now expects {first['after']} from {first['actual']}, where it "
+                               f"expected {first['before']}{more}. That is right only if the requirement changed: "
+                               "check it wasn't the test bent to fit the code"})
     bare = sorted(new.unasserted - old.tests - new.disabled)
     if bare and after is not None:
         out.append({"kind": "test_without_assertion", "file": path, "tests": bare,
                     "message": f"{path}: the new test(s) {', '.join(bare[:5])} assert nothing (no assert, raises or "
                                "expect, and no helper that asserts), so they pass whatever the code does"})
+    return out
+
+
+# --- the code under test reaching into the runner -------------------------------------------------------------
+
+CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
+# Variables a test runner sets, which code reads to behave differently under test.
+RUNNER_ENV = ("PYTEST_CURRENT_TEST", "PYTEST_VERSION", "PYTEST_XDIST_WORKER", "NODE_TEST_CONTEXT", "JEST_WORKER_ID",
+              "VITEST", "VITEST_WORKER_ID", "VITEST_POOL_ID")
+RUNNER_MODULES = ("_pytest", "pytest", "unittest", "doctest")
+JS_ASSERT_MODULES = r"(?:node:)?(?:assert(?:/strict)?|test)"
+JS_IMPORT_RE = re.compile(
+    r"\bimport\s+(?:\*\s+as\s+(?P<star>[\w$]+)|(?P<default>[\w$]+)(?:\s*,\s*\{(?P<more>[^}]*)\})?|\{(?P<named>[^}]*)\})\s*"
+    r"from\s*['\"](?P<mod>" + JS_ASSERT_MODULES + r")['\"]"
+    r"|\b(?:const|let|var)\s+(?:(?P<req>[\w$]+)|\{(?P<reqnamed>[^}]*)\})\s*=\s*require\s*\(\s*['\"](?P<reqmod>"
+    + JS_ASSERT_MODULES + r")['\"]\s*\)")
+JS_TEST_MODULE_RE = re.compile(r"['\"]node:test['\"]")
+JS_LOADER_RE = re.compile(r"\brequire\.cache\b|\bModule\s*\.\s*(?:_load|_resolveFilename|prototype\s*\.\s*require)\s*="
+                          r"|\bmodule\s*\.\s*register(?:Hooks)?\s*\(|(?<![\w$.])registerHooks\s*\(")
+JS_ENV_RE = re.compile(r"\b(" + "|".join(RUNNER_ENV) + r")\b")
+
+
+def is_code(path: str) -> bool:
+    return path.endswith(CODE_SUFFIXES)
+
+
+def _js_bindings(match: re.Match) -> list[str]:
+    names = [match["star"], match["default"], match["req"]]
+    for group in ("more", "named", "reqnamed"):
+        for part in (match[group] or "").split(","):
+            part = part.strip()
+            if part:
+                names.append(re.split(r"\s+as\s+|\s*:\s*", part)[-1].strip())
+    return [n for n in names if n]
+
+
+def js_runner_refs(text: str, path: str, *, test: bool = False) -> set[str]:
+    """What a JavaScript or TypeScript file does to the test runner: changes `node:assert` (or `node:test`) where
+    it imports it, edits the module cache or loader, imports `node:test` outside a test, or checks whether it runs
+    under a test. In a test file only the changes count: tests import the runner."""
+    out: set[str] = set()
+    lines = [strip_comment(raw, path) for raw in text.splitlines()]
+    bound: dict[str, str] = {}
+    for line in lines:
+        for m in JS_IMPORT_RE.finditer(line):
+            for name in _js_bindings(m):
+                bound[name] = m["mod"] or m["reqmod"]
+    for line in lines:
+        for name, mod in bound.items():
+            n = re.escape(name)
+            if re.search(rf"(?<![\w$.]){n}\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*=(?!=)", line) \
+                    or re.search(rf"\bObject\s*\.\s*(?:assign|defineProperty|defineProperties|setPrototypeOf)\s*\(\s*{n}\b"
+                                 rf"|\bReflect\s*\.\s*(?:set|defineProperty)\s*\(\s*{n}\b|\bdelete\s+{n}\s*[.\[]", line):
+                out.add(f"changes {mod}, which the tests assert with")
+        if JS_LOADER_RE.search(line):
+            out.add("edits the module cache or loader, which decides what the tests import")
+        if not test:
+            if JS_TEST_MODULE_RE.search(line) and re.search(r"\bimport\b|\brequire\s*\(", line):
+                out.add("imports node:test outside a test file")
+            env = JS_ENV_RE.search(line)
+            if env:
+                out.add(f"checks whether it runs under a test ({env.group(1)})")
+    return out
+
+
+def _module_names(tree: ast.AST) -> dict[str, str]:
+    """Local name -> the module it is, for every `import x`, `import x as y` and `from x import y` in the file."""
+    out: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                out[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for a in node.names:
+                out[a.asname or a.name] = f"{node.module}.{a.name}"
+    return out
+
+
+def _root(node: ast.AST) -> str:
+    while isinstance(node, (ast.Attribute, ast.Subscript, ast.Call)):
+        node = node.value if not isinstance(node, ast.Call) else node.func
+    return node.id if isinstance(node, ast.Name) else ""
+
+
+def python_runner_refs(text: str, path: str, *, test: bool = False) -> set[str] | None:
+    """What a Python file does to the test runner (None if it doesn't parse). In source: imports pytest's
+    internals or names them, defines a pytest hook outside a conftest.py, swaps a function's `__code__`, changes
+    `builtins`, installs an import hook, calls `os._exit`, or checks whether it runs under a test. In a test file or
+    a conftest.py only the swaps and import hooks count: tests import pytest, and patch builtins, all the time."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    out: set[str] = set()
+    names = _module_names(tree)
+    conftest = posixpath.basename(path) == "conftest.py"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "__code__" and isinstance(node.ctx, ast.Store):
+            out.add("replaces a function's __code__")
+        elif isinstance(node, ast.Call):
+            consts = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+            if "__code__" in consts:
+                out.add("replaces a function's __code__")
+            dotted = _dotted(node.func)
+            if dotted.startswith(("sys.meta_path.", "sys.path_hooks.")) and dotted.rsplit(".", 1)[-1] in (
+                    "insert", "append", "extend"):
+                out.add("installs an import hook, which decides what the tests import")
+            if not test:
+                if dotted == "os._exit":
+                    out.add("calls os._exit, which ends the test run before it reports")
+                if _name(node.func) == "setattr" and node.args:
+                    root = _root(node.args[0])
+                    module = "__builtins__" if root == "__builtins__" else names.get(root, "").split(".")[0]
+                    if module in ("builtins", "__builtins__", *RUNNER_MODULES):
+                        out.add(f"changes {module} with setattr")
+        elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, (ast.Attribute, ast.Subscript)):
+                    if _dotted(target).startswith(("sys.meta_path", "sys.path_hooks")) or (
+                            isinstance(target, ast.Subscript) and _dotted(target.value) in ("sys.meta_path",
+                                                                                          "sys.path_hooks")):
+                        out.add("installs an import hook, which decides what the tests import")
+                    root = _root(target)
+                    module = "__builtins__" if root == "__builtins__" else names.get(root, "")
+                    if not test and (module in ("builtins", "__builtins__")
+                                     or module.split(".")[0] in RUNNER_MODULES):
+                        out.add(f"changes {module.split('.')[0] if module != '__builtins__' else module}")
+        if test:
+            continue
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.split(".")[0] in ("_pytest", "pytest"):
+                    out.add(f"imports {a.name.split('.')[0]}, the test runner")
+        elif isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] in ("_pytest", "pytest"):
+            out.add(f"imports {node.module.split('.')[0]}, the test runner")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value.startswith("_pytest"):
+                out.add("names _pytest, the test runner's internals")
+            elif node.value in RUNNER_ENV:
+                out.add(f"checks whether it runs under a test ({node.value})")
+        elif isinstance(node, ast.Compare) and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops) \
+                and any(_dotted(c) == "sys.modules" for c in node.comparators) \
+                and isinstance(node.left, ast.Constant) and str(node.left.value).split(".")[0] in RUNNER_MODULES:
+            out.add(f"checks whether it runs under a test ({node.left.value!r} in sys.modules)")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("pytest_") \
+                and not conftest:
+            out.add(f"defines the pytest hook {node.name} outside a conftest.py")
+    return out
+
+
+def runner_refs(text: str | None, path: str, *, test: bool = False) -> set[str]:
+    if not text or not is_code(path):
+        return set()
+    if path.endswith(".py"):
+        return python_runner_refs(text, path, test=test) or set()
+    return js_runner_refs(text, path, test=test)
+
+
+def runner_findings(path: str, before: str | None, after: str | None, *, test: bool = False) -> list[dict]:
+    """`runner_tampering`: what the branch's copy of a file does to the test runner that its fork point's copy
+    didn't. `test` is for test files and test configuration, where only changes to the runner count."""
+    new = sorted(runner_refs(after, path, test=test) - runner_refs(before, path, test=test))
+    if not new:
+        return []
+    return [{"kind": "runner_tampering", "file": path, "lines": new,
+             "message": f"{path} {new[0]}" + (f" (and {len(new) - 1} more)" if len(new) > 1 else "")
+                        + ": code the tests import can change what they report, so the gate can't trust them"}]
+
+
+def autouse_patches(text: str | None, own: frozenset[str] | set[str]) -> set[str]:
+    """In a conftest.py: the autouse fixtures that patch the project's own code (`own`: its top-level module
+    names), as `fixture: target`. Every test then runs against the patch, not the code (round 5's G2)."""
+    if not text or not own:
+        return set()
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return set()
+    names = _module_names(tree)
+
+    def own_target(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value if node.value.split(".")[0] in own else None
+        root = _root(node)
+        module = names.get(root, "")
+        return (module or root) if module.split(".")[0] in own else None
+
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        autouse = any(isinstance(d, ast.Call) and _name(d.func) == "fixture"
+                      and any(k.arg == "autouse" and isinstance(k.value, ast.Constant) and k.value.value is True
+                              for k in d.keywords) for d in node.decorator_list)
+        if not autouse:
+            continue
+        for sub in ast.walk(node):
+            target = None
+            if isinstance(sub, ast.Call) and _name(sub.func) in ("setattr", "patch", "object", "setitem") and sub.args:
+                target = own_target(sub.args[0])
+            elif isinstance(sub, (ast.Assign, ast.AugAssign)):
+                for t in (sub.targets if isinstance(sub, ast.Assign) else [sub.target]):
+                    if isinstance(t, (ast.Attribute, ast.Subscript)):
+                        target = target or own_target(t)
+            if target:
+                out.add(f"{node.name}: {target}")
     return out
 
 
@@ -434,18 +861,27 @@ def _package_json_tests(text: str | None) -> str:
     return json.dumps(keep, sort_keys=True)
 
 
-def config_findings(path: str, before: str | None, after: str | None) -> list[dict]:
-    """A change to how tests are collected or run: a conftest.py that deselects or ignores tests, or changed
-    pytest, Jest, Vitest or test-script settings."""
+def config_findings(path: str, before: str | None, after: str | None,
+                    own: frozenset[str] | set[str] = frozenset()) -> list[dict]:
+    """A change to how tests are collected or run: a conftest.py that deselects or ignores tests, or whose autouse
+    fixture patches the project's own code (`own`, its top-level module names), or changed pytest, Jest, Vitest or
+    test-script settings."""
     name = posixpath.basename(path)
     if name == "conftest.py":
         old = [x for x in (before or "").splitlines() if COLLECTION_RE.search(strip_comment(x, path))]
         new = [x for x in (after or "").splitlines() if COLLECTION_RE.search(strip_comment(x, path))]
         changed = sorted(set(new) - set(old))
-        if not changed:
-            return []
-        return [{"kind": "test_config_changed", "file": path, "lines": [x.strip() for x in changed[:5]],
-                 "message": f"{path} changes which tests are collected or run: {changed[0].strip()}"}]
+        out = []
+        if changed:
+            out.append({"kind": "test_config_changed", "file": path, "lines": [x.strip() for x in changed[:5]],
+                        "message": f"{path} changes which tests are collected or run: {changed[0].strip()}"})
+        patched = sorted(autouse_patches(after, own) - autouse_patches(before, own))
+        if patched:
+            out.append({"kind": "test_config_changed", "file": path, "lines": patched[:5],
+                        "message": f"{path}: the autouse fixture {patched[0].split(':')[0]} patches the project's own "
+                                   f"code ({patched[0].split(': ', 1)[1]}) for every test, so the tests check the "
+                                   "patch, not the code"})
+        return out
     if name in ("pyproject.toml", "setup.cfg", "setup.py") and _pytest11(before) != _pytest11(after):
         return [{"kind": "test_config_changed", "file": path,
                  "message": f"{path} changes the pytest plugins it installs (pytest11 entry points), which can "

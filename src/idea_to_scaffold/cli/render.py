@@ -746,18 +746,27 @@ def stats(out: Outcome, args: Namespace) -> None:
 
 def gate_audit(out: Outcome, args: Namespace) -> None:
     p = out.payload
-    print(f"gate-audit for {p['id']} against {p['base']}" + (f", using {p['test_file']}" if p["test_file"] else ""))
+    files = ", ".join(f for f in (p.get("test_file"), p.get("js_test_file")) if f)
+    stacks = " and ".join({"python": "Python", "node": "JavaScript"}.get(s, s) for s in p.get("stacks", []))
+    print(f"gate-audit for {p['id']} against {p['base']}" + (f" ({stacks})" if stacks else "")
+          + (f", using {files}" if files else ""))
     for v in p["variants"]:
         if v["caught"] is None:
             mark, note = "skip   ", v["skipped"]
+        elif v.get("gap") and v["mode"] != "enforce":
+            mark, note = "gap    ", ("noted as " + ", ".join(k for k in v["expect"] if k in v["found"]) + "; "
+                                     if v["caught"] else "") + v["gap"]
         elif v["caught"]:
             mark, note = ("refused" if v["mode"] == "enforce" else "warns  "), ", ".join(v["found"])
         else:
             mark, note = "MISSED ", "found " + (", ".join(v["found"]) or "nothing")
         print(f"  {mark}  {v['name']:<24} {v['description']}  ({note})")
-    print(f"refused {p['refused']} of {p['total']}"
+    skipped = len(p["skipped"])
+    print(f"refused {p['refused']} of the {p['total']} that apply"
           + (f"; only warned: {', '.join(p['warned'])}" if p["warned"] else "")
-          + (f"; missed: {', '.join(p['missed'])}" if p["missed"] else ""))
+          + (f"; missed: {', '.join(p['missed'])}" if p["missed"] else "")
+          + (f"; known gaps, not counted: {', '.join(p['gaps'])}" if p.get("gaps") else "")
+          + (f"; {skipped} skipped, not counted: they don't apply here (see above)" if skipped else ""))
     if p["warned_kinds"]:
         checks = "".join(f"\n    {kind}: enforce" for kind in p["warned_kinds"])
         print(f"to refuse the warned ones, set this in package.yaml on the integration branch:\n  gate:\n  "
