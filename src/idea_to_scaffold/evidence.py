@@ -24,6 +24,7 @@ from . import claims as cl
 from . import gate, gitx
 from .checks import Check, run_check
 from .package import Package
+from .sandbox import Sandbox, for_lead
 
 NOT_RUN = (126, 127, 9009)  # the shell couldn't run the command at all (9009: cmd.exe's "not recognized")
 REPRO_SCHEMA = {
@@ -52,13 +53,14 @@ def reproduce(pkg: Package, inspection: gate.Inspection, reply: dict, *, run: bo
         try:
             with _tree(pkg, inspection) as (tree, here):
                 setup = (inspection.policy.commands.get("setup") or "").strip()
-                ready = run_check(Check("setup", setup), here, inspection.policy.run) \
+                box = _sandbox(pkg, inspection, tree)
+                ready = run_check(Check("setup", setup), here, inspection.policy.run, sandbox=box, network=True) \
                     if setup and setup != "true" else None
                 for entry in runnable:
                     if ready is not None and not ready["passed"]:
                         outcomes[id(entry)] = {"reproduced": False, "why": f"setup ({setup}) failed in the worktree"}
                         continue
-                    outcomes[id(entry)] = _try(tree, here, entry["repro"], inspection)
+                    outcomes[id(entry)] = _try(tree, here, entry["repro"], inspection, box)
         except (gate.GateError, gitx.GitError, OSError) as exc:
             for entry in runnable:
                 outcomes.setdefault(id(entry), {"reproduced": False, "why": f"couldn't make a worktree: {exc}"})
@@ -77,7 +79,14 @@ def reproduce(pkg: Package, inspection: gate.Inspection, reply: dict, *, run: bo
     return report
 
 
-def _try(tree: Path, here: Path, repro: dict, inspection: gate.Inspection) -> dict:
+def _sandbox(pkg: Package, inspection: gate.Inspection, tree: Path) -> Sandbox | None:
+    """The sandbox a repro runs in, as the branch's own checks do (`sandbox.py`): the tree is a worktree linked to
+    the lead's git folder, which stays visible for its git commands."""
+    policy = inspection.policy
+    return for_lead(policy.sandbox, pkg.root, network=policy.sandbox_network, keep=[tree], git=True)
+
+
+def _try(tree: Path, here: Path, repro: dict, inspection: gate.Inspection, box: Sandbox | None = None) -> dict:
     """Write the repro's files, run its command, and put the worktree back as it was."""
     try:
         for rel, text in (repro.get("files") or {}).items():
@@ -87,7 +96,7 @@ def _try(tree: Path, here: Path, repro: dict, inspection: gate.Inspection) -> di
             target = here / norm
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(str(text), encoding="utf-8", newline="\n")
-        result = run_check(Check("repro", str(repro["command"])), here, inspection.policy.run)
+        result = run_check(Check("repro", str(repro["command"])), here, inspection.policy.run, sandbox=box)
     finally:
         gitx.run(tree, "checkout", "--quiet", "--", ".")
         gitx.run(tree, "clean", "-fdq")  # not -x: what setup installed (ignored files) stays for the next one

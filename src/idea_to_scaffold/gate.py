@@ -49,6 +49,7 @@ from .backlog import BACKLOG, BRANCH_FIELDS, BacklogItem, check_proposal, parse_
 from .checks import Settings
 from .ids import META_FILES, line_fields
 from .package import Package
+from .sandbox import parse as parse_sandbox
 from .touches import covered
 from .touches import same as same_touches
 
@@ -146,6 +147,8 @@ class Policy:
     mutation_timeout: float = 120.0  # gate.mutation_timeout: seconds the test-strength check may take in all
     max_candidates: int = 3  # gate.max_candidates: how many branches its adopt takes for one item
     check_tree: str = "scratch"  # gate.check_tree: worktree runs land's and gate's checks in the worktree (judge.py)
+    sandbox: str = "auto"  # gate.sandbox: auto, require or off: the sandbox the scratch tree's checks run in
+    sandbox_network: bool = False  # gate.sandbox_network: true lets sandboxed checks reach the network
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -175,7 +178,9 @@ class Policy:
                    mutation="warn" if gate.get("mutation") == "warn" else "off",
                    mutation_timeout=_seconds(gate.get("mutation_timeout"), 120.0),
                    max_candidates=_count(gate.get("max_candidates")) or 3,
-                   check_tree="worktree" if gate.get("check_tree") == "worktree" else "scratch")
+                   check_tree="worktree" if gate.get("check_tree") == "worktree" else "scratch",
+                   sandbox=parse_sandbox(gate.get("sandbox")),
+                   sandbox_network=gate.get("sandbox_network") is True)
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")

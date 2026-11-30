@@ -316,6 +316,8 @@ def test_l2_a_status_written_while_land_checks_run_survives(repo: Path, capsys):
     code = (f"import sys; sys.path.insert(0, {str(src)!r}); from idea_to_scaffold.cli import main; "
             f"main(['block', 'T-2.2', {str(repo)!r}, '--reason', 'x']); sys.exit(1)")
     set_field(repo, "T-2.1", "Verify", f"`{py(code)}`")
+    from .test_sandbox import no_sandbox
+    no_sandbox(repo)  # in the sandbox the check can't reach the lead's checkout at all
     _claim_done(repo, capsys)
     _, out = run_json(capsys, "land", "--dir", str(repo))
     assert out["skipped"][0]["reason"] == "check_failed"

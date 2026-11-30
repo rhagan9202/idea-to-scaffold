@@ -136,6 +136,8 @@ gate:                              # optional; the done gate's settings (workflo
   mutation_timeout: 120            # seconds the test-strength check may take in all (default 120)
   max_candidates: 3                # candidate branches `its adopt` takes for one item (default 3)
   check_tree: scratch              # scratch (default): land's and gate's checks run in a copy with a repository of its own; worktree: in the merge worktree
+  sandbox: auto                    # auto (default): checks run sandboxed where that works (Linux), else without; require: fail where it doesn't; off
+  sandbox_network: false           # true lets sandboxed checks reach the network (setup always can)
   require_review: false            # true: `its land` needs an approving `its review` of what it merges (workflow spec section 17)
   max_unreviewed: 3                # optional; `next` and `start` warn once this many finished items wait for the lead
   max_attempts: 2                  # tries an item gets before `its brief --retry` refuses (default 2)

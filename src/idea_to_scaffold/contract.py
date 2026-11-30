@@ -108,7 +108,8 @@ ERRORS: dict[str, Code] = {
     "gate_error": Code("`done`, `review`, `gate`: the gate couldn't compare the branch (git couldn't answer, or "
                        "the branch is set up wrong), so nothing passed"),
     "git_error": Code("a git command failed"),
-    "github_failed": Code("`brief --github`: the GitHub CLI (`gh`) isn't installed, isn't signed in, or failed"),
+    "github_failed": Code("`brief --github`, `protect`: the GitHub CLI (`gh`) isn't installed, isn't signed in, or "
+                          "failed (GitHub refused it: no admin rights, or a private repository on a free plan)"),
     "held_out_in_clone": Code("`brief`: the item's held-out tests are committed in the acceptance folder, so an "
                               "agent's clone has them (`gate.acceptance_source: store`); `its heldout move <ID>` "
                               "moves them to the held-out store", (EXIT_REFUSED,), ("folder",)),

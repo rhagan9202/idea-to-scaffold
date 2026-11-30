@@ -30,6 +30,7 @@ such as `~/.config/gh` or `~/.ssh`: the allow-list keeps secrets out of the envi
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -43,6 +44,7 @@ from pathlib import Path
 
 from .backlog import BacklogItem
 from .package import Package
+from .sandbox import COMMAND_VAR, Sandbox, ids, prefix
 from .stacks import PYTEST, RUNNERS, Runner, ended_early, runner_for
 
 OUTPUT_HEAD = 20          # first lines of a check's output to keep
@@ -172,6 +174,13 @@ def run(*args, input=None, timeout=60, check=False):
         raise RuntimeError("commands.entry isn't set in package.yaml: oracle tests run the program through it")
     quote = subprocess.list2cmdline if os.name == "nt" else (lambda a: " ".join(shlex.quote(x) for x in a))
     command = entry + (" " + quote([str(a) for a in args]) if args else "")
+    wrap = os.environ.get("ITS_ORACLE_WRAP")
+    if wrap:  # in its sandbox: the program runs where the held-out tests and the report are hidden from it
+        env = {**_env(), "ITS_SANDBOX_COMMAND": command, "ITS_SANDBOX_UID": str(os.getuid()),
+               "ITS_SANDBOX_GID": str(os.getgid()), "ITS_SANDBOX_UNSHARE": os.environ.get("ITS_SANDBOX_UNSHARE", ""),
+               "ITS_SANDBOX_SETPRIV": os.environ.get("ITS_SANDBOX_SETPRIV", "")}
+        return subprocess.run(json.loads(wrap), cwd=os.environ["ITS_TREE"], env=env, input=input,
+                              capture_output=True, text=True, timeout=timeout, check=check)
     return subprocess.run(command, shell=True, cwd=os.environ["ITS_TREE"], env=_env(), input=input,
                           capture_output=True, text=True, timeout=timeout, check=check)
 
@@ -200,6 +209,14 @@ export function run(args = [], { input, timeout = 60000 } = {}) {
   const entry = (process.env.ITS_ENTRY || "").trim();
   if (!entry) throw new Error("commands.entry isn't set in package.yaml: oracle tests run the program through it");
   const command = [entry, ...args.map(quote)].join(" ");
+  const wrap = process.env.ITS_ORACLE_WRAP;
+  if (wrap) {  // in its sandbox: the program runs where the held-out tests and the report are hidden from it
+    const [file, ...rest] = JSON.parse(wrap);
+    const vars = { ...env(), ITS_SANDBOX_COMMAND: command, ITS_SANDBOX_UID: String(process.getuid()),
+                   ITS_SANDBOX_GID: String(process.getgid()), ITS_SANDBOX_UNSHARE: process.env.ITS_SANDBOX_UNSHARE || "",
+                   ITS_SANDBOX_SETPRIV: process.env.ITS_SANDBOX_SETPRIV || "" };
+    return spawnSync(file, rest, { cwd: process.env.ITS_TREE, env: vars, input, timeout, encoding: "utf8" });
+  }
   return spawnSync(command, { shell: true, cwd: process.env.ITS_TREE, env: env(), input, timeout, encoding: "utf8" });
 }
 
@@ -211,7 +228,8 @@ ORACLE_FILES = {"its_oracle.py": ORACLE_PY, "its-oracle.mjs": ORACLE_JS}
 
 
 def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, ignore: list[str] = (),
-              black_box: Path | None = None, oracle: str | None = None) -> dict:
+              black_box: Path | None = None, oracle: str | None = None, sandbox: Sandbox | None = None,
+              hide: list[Path] | tuple[Path, ...] = (), network: bool | None = None) -> dict:
     """Run one check in `cwd`, with the allow-listed environment and the time limit from `settings`. When the
     command runs a test runner `its` knows (`stacks.py`), the result also carries `results`, the summary of the
     JUnit report it wrote (`{"report": False}` when it wrote none), and the runner skips the `ignore` paths (held-out
@@ -229,8 +247,16 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
     of the tree on the import path: they drive the program through `ITS_ENTRY` (the `its_oracle` helpers written
     into the folder run it in the tree, in a process of its own, without the runner's variables), so the program's
     code never runs inside the test process, where it could rewrite results or write the report (round 6's F1 to
-    F6). What the check started and left running is killed when it ends."""
+    F6). What the check started and left running is killed when it ends.
+
+    `sandbox` (`sandbox.py`) runs the command in a sandbox, hiding its folders and the `hide` ones (`network` overrides
+    the sandbox's network setting: setup has it); the result says how it ran (`sandbox`: on or unavailable). In an
+    oracle run the program the tests start also loses the black-box folder and the report folder."""
     settings = settings or Settings()
+    refused = sandbox.refusal() if sandbox is not None else None
+    if refused:
+        return {"name": check.name, "command": check.command, "exit_code": 126, "passed": False, "output": refused,
+                "sandbox": sandbox.state}
     env = check_env(extra=settings.env)
     folder = report = None
     command = check.command
@@ -264,8 +290,12 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
                 ini.write_text("[pytest]\n", encoding="utf-8")
             env["PYTEST_ADDOPTS"] += (f" -c {shlex.quote(ini.as_posix())} --confcutdir={where} -p no:cacheprovider")
             env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    wrap = sandbox.wrap(list(hide), network=network) if sandbox is not None else None
+    if wrap is not None and oracle is not None and black_box is not None:
+        env["ITS_ORACLE_WRAP"] = json.dumps(prefix([black_box, *([folder] if folder else [])], nested=True))
     try:
-        code, output, timed_out = run_command(command, where_run, env, settings.timeout, reap=oracle is not None)
+        code, output, timed_out = run_command(command, where_run, env, settings.timeout, reap=oracle is not None,
+                                              wrap=wrap)
         result = {
             "name": check.name,
             "command": check.command,
@@ -273,6 +303,8 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
             "passed": code == 0 and not timed_out,
             "output": output if code or timed_out else "",
         }
+        if sandbox is not None:
+            result["sandbox"] = sandbox.state
         if timed_out:
             result["timed_out"] = True
             result["output"] = (output + "\n" if output else "") + (
@@ -288,15 +320,20 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
 
 
 def run_command(command: str, cwd: Path, env: dict[str, str], timeout: float, *,
-                reap: bool = False) -> tuple[int, str, bool]:
+                reap: bool = False, wrap: list[str] | None = None) -> tuple[int, str, bool]:
     """Run a shell command in a process group of its own: (exit code, the end of its output, whether it timed
     out). Past `timeout` seconds, or if `its` itself is interrupted, the whole group is killed; with `reap`, also
-    when it ends, so nothing it started outlives it (to rewrite the report after the runner wrote it)."""
+    when it ends, so nothing it started outlives it (to rewrite the report after the runner wrote it). `wrap` is a
+    sandbox's argv (`sandbox.prefix`), which runs the command from the environment."""
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
              else {"start_new_session": True})
     with tempfile.TemporaryFile() as sink:
-        proc = subprocess.Popen(command, shell=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=sink,
-                                stderr=subprocess.STDOUT, **group)
+        if wrap is not None:
+            proc = subprocess.Popen(wrap, cwd=cwd, env={**env, **ids(), COMMAND_VAR: command},
+                                    stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT, **group)
+        else:
+            proc = subprocess.Popen(command, shell=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=sink,
+                                    stderr=subprocess.STDOUT, **group)
         timed_out = False
         try:
             code = proc.wait(timeout=timeout)

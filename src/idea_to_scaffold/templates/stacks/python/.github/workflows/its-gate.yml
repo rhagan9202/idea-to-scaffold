@@ -1,20 +1,24 @@
 name: its gate
 # The done gate for pull requests, from a workflow the pull request can't change: pull_request_target runs this file
 # as the base branch has it, never the pull request's copy, and its gate reads its rules from the base too. Make
-# both jobs required checks (Settings > Branches > branch protection, or a ruleset): the gate job in ci.yml is the
-# pull request's own copy, which it can rewrite, so it is advisory.
+# both jobs required checks: `its protect` does (its scaffold --github runs it); the gate job in ci.yml is the pull
+# request's own copy, which it can rewrite, so it is advisory.
 #
 # The jobs run the pull request's code, so they get a token that can only read the repository, no checkout keeps it
 # on disk, uv writes no cache, and each action is pinned to a commit. The first job has no secrets and no held-out
 # tests. The second runs only when the first passed, and only it fetches the held-out store, with a token one step
-# gets; the code it runs can still read the tests it is checked with (a sandbox runner is later work).
+# gets. Every check runs in its sandbox (ITS_SANDBOX: require): no network, no other process to see or outlive,
+# nothing of the runner's checkout or state folder, and in an oracle run the program can't read the held-out tests.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited]  # edited: a new title can name the item
 permissions:
   contents: read
+env:
+  ITS_SANDBOX: require  # a check that can't run sandboxed fails rather than running without it
 jobs:
   changes:
+    name: "its gate: changes"
     runs-on: ubuntu-latest
     steps:
       # the base branch, as pull_request_target checks it out: its rules, and this workflow, are the base's
@@ -28,6 +32,9 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
         with:
           enable-cache: false  # a cache written here would be the base branch's, and the pull request's code runs here
+      # Ubuntu 24.04 keeps unprivileged user namespaces from ordinary users, and its sandbox is made of them
+      - name: Allow the sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Fetch the pull request
         env:
           NUMBER: ${{ github.event.pull_request.number }}
@@ -39,6 +46,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: uvx --from "${its_source}" its gate "$HEAD_SHA" . --require-item --stage changes
   held-out:
+    name: "its gate: held-out"
     needs: changes
     runs-on: ubuntu-latest
     steps:
@@ -53,6 +61,9 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
         with:
           enable-cache: false  # a cache written here would be the base branch's, and the pull request's code runs here
+      # Ubuntu 24.04 keeps unprivileged user namespaces from ordinary users, and its sandbox is made of them
+      - name: Allow the sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Fetch the pull request
         env:
           NUMBER: ${{ github.event.pull_request.number }}

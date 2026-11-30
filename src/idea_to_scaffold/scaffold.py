@@ -207,6 +207,18 @@ def _render_stack(pkg: Package, root: Path, written: list[str], warnings: list[s
         _write(root, rel, Template(text).safe_substitute(variables), written)
 
 
+def _protect(root: Path) -> list[str]:
+    """Make its-gate.yml's jobs required checks on the new repository (`its protect`); warnings when GitHub won't."""
+    from .contract import WorkError
+    from .protect import protect
+    try:
+        protect(Package.load(root))
+    except (WorkError, OSError, ValueError) as exc:
+        return [f"its-gate.yml's jobs aren't required checks yet, so a pull request can merge without them: {exc}. "
+                "Run its protect once that is fixed"]
+    return []
+
+
 def _fill_agents_md(pkg: Package, text: str) -> str:
     """Replace the template's angle-bracket placeholders with manifest values, leaving real content alone."""
     cmds = pkg.commands
@@ -451,4 +463,6 @@ def scaffold(
                     + (proc.stderr.strip() or proc.stdout.strip())
                 )
             result.remote = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else repo
+            if (root / ".github/workflows/its-gate.yml").is_file():
+                result.warnings.extend(_protect(root))
     return result

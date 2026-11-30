@@ -586,6 +586,16 @@ def brief(out: Outcome, args: Namespace) -> None:
               f"its adopt <its branch or pr:N> {p['id']}")
 
 
+def protect(out: Outcome, args: Namespace) -> None:
+    p = out.payload
+    verb = "would require" if p["dry_run"] else "requires"
+    if not p["added"]:
+        print(f"{p['repo']} {p['branch']} already requires {', '.join(p['checks'])}")
+        return
+    print(f"{p['repo']} {p['branch']} {verb} {', '.join(p['added'])}"
+          + (" (new branch protection)" if p["created"] else f" (with {', '.join(p['checks'])} in all)"))
+
+
 def gate(out: Outcome, args: Namespace) -> None:
     p = out.payload
     what = f"{p['id']} ({p['found_by'].replace('_', ' ')})" if p["id"] else "nothing"

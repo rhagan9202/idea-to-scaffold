@@ -76,11 +76,12 @@ def test_a_check_that_rewrites_the_tree_is_refused_and_the_tree_put_back(real: P
     code, out = run_json(capsys, "land", "--dir", str(repo))
     assert code == 7 and out["landed"] == [], out
     skip = out["skipped"][0]
-    if hasattr(os, "geteuid") and os.geteuid() == 0:  # root writes past the scratch tree's read-only code
+    from idea_to_scaffold import sandbox
+    if hasattr(os, "geteuid") and os.geteuid() == 0 and not sandbox.available():  # root writes past read-only code
         assert skip["reason"] == "test_changes", skip
         assert [f["kind"] for f in skip["findings"]] == ["tree_changed_by_check"], skip
         assert skip["findings"][0]["files"] == [STORE], skip
-    else:  # the write fails at once (phase 20), so Verify fails rather than passing on a rewritten store
+    else:  # the write fails at once (phase 20; in the sandbox root too), so Verify fails, not passing on a rewrite
         assert skip["reason"] == "check_failed", skip
         verify = next(c for c in skip["checks"] if c["name"] == "verify")
         assert not verify["passed"] and "PermissionError" in verify["output"], verify
@@ -111,6 +112,8 @@ def test_output_a_test_writes_is_not_a_tree_change(tmp_path: Path):
 def test_a_trust_record_code_under_test_broke_fails_closed(real: Path, repo: Path, remote: Path, capsys):  # noqa: F811
     """Round 6 T2b: code land ran turned trust.json into a folder; trust writes were best effort, so the record was
     lost quietly, and a main the agent then moved read as `first_use`."""
+    from .test_sandbox import no_sandbox
+    no_sandbox(repo)  # in the sandbox the code can't reach the state folder (test_sandbox.py)
     git(repo, "push", "-q", "origin", "main")
     assert run_json(capsys, "land", "--dir", str(repo))[0] == 3  # nothing ready, but main is recorded as trusted
     trust_file = locking.state_dir(repo) / "trust.json"

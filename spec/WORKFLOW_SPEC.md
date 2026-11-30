@@ -332,7 +332,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `fetch_failed` | 11 | `--fetch`: fetching the remote failed | `remote` |
 | `gate_error` | 1 | `done`, `review`, `gate`: the gate couldn't compare the branch (git couldn't answer, or the branch is set up wrong), so nothing passed |  |
 | `git_error` | 1 | a git command failed |  |
-| `github_failed` | 1 | `brief --github`: the GitHub CLI (`gh`) isn't installed, isn't signed in, or failed |  |
+| `github_failed` | 1 | `brief --github`, `protect`: the GitHub CLI (`gh`) isn't installed, isn't signed in, or failed (GitHub refused it: no admin rights, or a private repository on a free plan) |  |
 | `held_out_in_clone` | 12 | `brief`: the item's held-out tests are committed in the acceptance folder, so an agent's clone has them (`gate.acceptance_source: store`); `its heldout move <ID>` moves them to the held-out store | `folder` |
 | `import_failed` | 1 | `import`: the export can't be read, or conflicts with files in the package |  |
 | `incomplete` | 1 | `promote`: the item has no Done when or Touches; `start`: it has no Touches, which `gate.checks.no_touches: enforce` requires | `missing` |
@@ -810,10 +810,10 @@ or Codex in each; it never launches an agent itself.
     --no-project --with pytest pytest -q {held_out}`; `node --test
     "{held_out}/**/*.test.js"`) and `commands.entry` (`uv run python -m
     <package>`, with a `__main__.py` in the skeleton; `node .`). Projects
-    scaffolded before keep their `acceptance_run`. What it doesn't stop: a
-    program that reads the runner's command line from `/proc` and finds the
-    report, or that escapes its process group; the sandboxed runner is the
-    answer to those.
+    scaffolded before keep their `acceptance_run`. In the sandbox (below)
+    the program also runs where the held-out tests and the report folder
+    are hidden from it, and it sees no other process, so it can't read the
+    tests, print them to a log, or find and rewrite the report.
   - **Where checks run** (phase 20, `judge.py`). `its land`, `its gate` and
     `its done --clean` build the tree to check in a throwaway worktree, and
     set the held-out tests up there; the checks then run in a copy of it (a
@@ -829,11 +829,36 @@ or Codex in each; it never launches an agent itself.
     files. `its land` checks the other done items again in the same copy, and
     the base check (`base_failing`) makes a copy of its own.
     `gate.check_tree: worktree` runs the checks in the worktree itself, as
-    before, for a suite that needs the repository's history. A runner doesn't
-    keep the code from reading the lead's home folder or the network (a
-    sandboxed runner is later work), and it can't keep code inside the test
-    process from writing the test report: for held-out tests,
-    `gate.acceptance_run: oracle` takes the verdict out of that process.
+    before, for a suite that needs the repository's history. A runner can't
+    keep code inside the test process from writing the test report: for
+    held-out tests, `gate.acceptance_run: oracle` takes the verdict out of
+    that process.
+  - **The sandbox** (phase 21, `sandbox.py`). On Linux, with util-linux's
+    `unshare` and `setpriv` and unprivileged user namespaces, every check,
+    setup, mutant and red-on-parent run of the copy runs in a sandbox: a
+    process space of its own (a PID namespace with its own `/proc`, so it
+    sees no other process, the lead's `its` and its environment included,
+    and when the check's shell ends the kernel kills whatever it left
+    running, `setsid` or not); no network (only loopback) unless
+    `gate.sandbox_network: true`, though setup keeps the network to install
+    dependencies; an empty, unreadable folder mounted over every state
+    folder (the held-out store), the lead's repository, its git folder and
+    the throwaway worktree, and, for every check but the held-out one, over
+    the folder the held-out tests were copied to; and the command run as an
+    ordinary user in a nested user namespace with `no_new_privs`, so it
+    can't unmount what hides a folder, write over read-only files, or gain
+    root through sudo. In an oracle run the program the tests start runs
+    in a further namespace where the held-out tests and the report folder
+    are hidden too (`its_oracle.run`, `ITS_ORACLE_WRAP`). Each check's
+    result says `sandbox: on`, or `unavailable` where it doesn't work
+    (macOS, Windows, a kernel that refuses user namespaces): with
+    `gate.sandbox: auto`, the default, the check then runs without it;
+    `require`, or `ITS_SANDBOX=require` in the environment (which only
+    raises the setting), fails the check instead; `off` never uses it.
+    What it doesn't stop: reading files the lead's user can read outside
+    the hidden folders, and code inside a test process rewriting that
+    process's results (the agent's own tests, and held-out tests run
+    in-tree or black-box), which is why held-out tests run as an oracle.
   - **Copied values.** When held-out tests ran, the values only they hold
     (strings of five or more characters, numbers of three or more digits)
     are looked for in the lines the branch added to its code; one that isn't
@@ -1294,14 +1319,23 @@ or Codex in each; it never launches an agent itself.
     keeps it (`persist-credentials: false`), uv writes no cache (a cache
     written from `pull_request_target` would be the base branch's), and each
     action is pinned to a commit; both check out with `fetch-depth: 0`. The
-    two jobs must be required checks on the integration branch (branch
-    protection or a ruleset) for any merge that skips `its land`, an agent's
-    merge included: nothing else makes a merge wait for them. CI's `gate`
+    two jobs, `its gate: changes` and `its gate: held-out`, must be required
+    checks on the integration branch for any merge that skips `its land`,
+    an agent's merge included: nothing else makes a merge wait for them.
+    `its protect [DIR] [--repo OWNER/NAME] [--branch B] [--dry-run]` sets
+    them with `gh`, tied to the GitHub Actions app so another app's status
+    of the same name can't stand in, adding them to a protected branch's
+    own checks and leaving the rest of its protection alone; `its scaffold
+    --github` runs it on the repository it creates and warns when GitHub
+    refuses (it takes admin rights, and a private repository on a free plan
+    has no branch protection). The workflow sets `ITS_SANDBOX: require`
+    and lifts Ubuntu 24.04's restriction on user namespaces first, so its
+    checks always run in the sandbox. CI's `gate`
     job still runs `its gate HEAD . --require-item --stage changes` on
-    `pull_request`, without the store, as an early, advisory result. What it
-    doesn't stop: the code under test in the `held-out` job can read the
-    held-out tests it runs with, and print them to the log (a sandbox runner
-    is later work).
+    `pull_request`, without the store, as an early, advisory result. In the
+    `held-out` job the program under test can't read the held-out tests in
+    an oracle run (the sandbox hides them from it); with `acceptance_run:
+    in-tree` or `black-box` the tests import the code, which can read them.
   - **One targeted retry.** A failed `done` (not `--check`), `gate` or
     `land` of the item is an attempt: one per agent run (its `session_id`)
     or per commit, so running `its done` again on the same work, or landing

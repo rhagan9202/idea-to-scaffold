@@ -17,10 +17,12 @@ from .contract import (
     WorkError,
 )
 from .package import Package
+from .sandbox import for_lead
 from .view import integration_branch, remote_of
 
 
-def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_command: str | None) -> dict | None:
+def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_command: str | None, *,
+                  hide: list[Path] = ()) -> dict | None:
     """Run the branch's new and changed tests against the code they forked from. A test that passes there doesn't
     show that the change does anything, so that is a finding (`tests_pass_on_parent`). Only a failed test counts as
     red: a run that fails only because the tests can't be collected on the parent (an ImportError of what the change
@@ -60,13 +62,20 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8", newline="\n")
         here = tree / prefix if prefix else tree
+        # the parent tree is a worktree linked to the lead's git folder, which its git commands need (`git`)
+        box = for_lead(policy.sandbox, pkg.root, network=policy.sandbox_network, also=list(hide), keep=[tree],
+                       git=True)
         setup = policy.commands.get("setup")
         if setup and setup.strip() != "true":
-            prepared = run_check(Check("setup", setup), here, policy.run)
+            prepared = run_check(Check("setup", setup), here, policy.run, sandbox=box, network=True)
+            if box is not None and box.refusal():
+                return {"ran": False, "reason": box.refusal(), "files": [c.path for c in tests], "command": command}
             if not prepared["passed"]:
                 return {"ran": False, "reason": "setup failed on the parent", "files": [c.path for c in tests],
                         "command": command}
-        result = run_check(Check("verify", command), here, policy.run)
+        if box is not None and box.refusal():
+            return {"ran": False, "reason": box.refusal(), "files": [c.path for c in tests], "command": command}
+        result = run_check(Check("verify", command), here, policy.run, sandbox=box)
     except gate.GateError as exc:
         return {"ran": False, "reason": str(exc), "files": [c.path for c in tests]}
     finally:

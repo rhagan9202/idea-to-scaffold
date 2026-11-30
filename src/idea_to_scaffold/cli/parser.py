@@ -19,7 +19,7 @@ GROUPS = {  # group: (what it is for, its commands in the order `its --help` lis
              "new import validate link show propose promote renumber scaffold"),
     "work": ("pick up an item and finish it", "next start done block backlog"),
     "lead": ("run the work from the integration branch",
-             "status claims brief adopt review gate land heldout release waive unblock drop set-status"),
+             "status claims brief adopt review gate protect land heldout release waive unblock drop set-status"),
     "maintain": ("keep finished work honest", "drift verify stats gate-audit hooks"),
 }
 HIDDEN = ("hook",)  # run by the files `its hooks` writes, not by people
@@ -213,6 +213,15 @@ def build_parser() -> argparse.ArgumentParser:
                         "the store (default: all)")
     s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_gate)
+
+    s = add("protect", "make the trusted gate's two jobs (its-gate.yml) required checks on the integration branch, "
+                       "with gh")
+    s.add_argument("dir", nargs="?", default=".", help=dir_help)
+    s.add_argument("--repo", help="the GitHub repository, OWNER/NAME (default: the checkout's, as gh finds it)")
+    s.add_argument("--branch", help="the branch to protect (default: the integration branch)")
+    s.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
+    s.add_argument("--json", action="store_true", help=json_help)
+    s.set_defaults(func=commands.cmd_protect)
 
     s = add("land", "merge finished claim branches one at a time, testing each merged result")
     s.add_argument("ids", nargs="*", metavar="ID", help="only these items (default: every claim that is done)")

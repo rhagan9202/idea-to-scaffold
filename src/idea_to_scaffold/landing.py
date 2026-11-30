@@ -463,7 +463,7 @@ def _failed(pkg: Package, claim: cl.Claim, result: dict, checks: list[dict], che
     failed = checks[-1]
     name = check.name
     if name in BASE_CHECKED:
-        on_base = _on_base(tree, here, before, check, folder, policy)
+        on_base = _on_base(tree, here, before, check, folder, policy, lead=pkg.root)
         if on_base is not None and not on_base["passed"]:
             base = integration_branch(pkg)
             return {**result, "reason": "base_failing", "checks": checks, "base_check": on_base,
@@ -479,7 +479,8 @@ def _failed(pkg: Package, claim: cl.Claim, result: dict, checks: list[dict], che
             "message": message}
 
 
-def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, policy: gate.Policy) -> dict | None:
+def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, policy: gate.Policy,
+             lead: Path | None = None) -> dict | None:
     """Run `check` on the integration branch as it was before the merge, in the same worktree: held-out tests of
     the items done there (the folder's and the store's), after setup. None if the worktree can't be moved there."""
     if _git(tree, "checkout", "--detach", "--quiet", "--force", before).returncode != 0:
@@ -494,7 +495,9 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
         if check.name == "acceptance" and (view is None or not view["runs"]):
             return {"name": check.name, "command": check.command, "passed": True, "exit_code": 0, "output": "",
                     "skipped": "no held-out test of an item done there"}
-        with judge.for_tree(tree, here, policy.check_tree, [folder]) as runner:
+        with judge.for_tree(tree, here, policy.check_tree, [folder], lead=lead, sandbox_mode=policy.sandbox,
+                            network=policy.sandbox_network) as runner:
+            runner.box = box
             if policy.commands.get("setup"):
                 setup = runner.setup(policy.commands["setup"], policy.run)
                 if not setup["passed"]:

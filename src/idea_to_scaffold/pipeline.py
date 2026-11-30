@@ -119,9 +119,11 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
             for finding in copied_literals(pkg, inspection, box or tree / folder, ident):
                 inspection.add(finding)
     try:
-        runner = judge.for_tree(tree, here, policy.check_tree, [folder])
+        runner = judge.for_tree(tree, here, policy.check_tree, [folder], lead=pkg.root, sandbox_mode=policy.sandbox,
+                                 network=policy.sandbox_network)
     except gitx.GitError as exc:
         return verdict("git_error", str(exc), held_out=held)
+    runner.box = box
     with runner:
         outcome = _judge(pkg, ident, inspection, plan, runner, tree=tree, folder=folder, held=held,
                          acceptance=acceptance, done=done, ignore=ignore, keep_going=keep_going, red=red,
@@ -185,7 +187,7 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
     refused = [f for f in inspection.blocking() if f["kind"] in RESULT_KINDS]
     if refused:
         return verdict(gate.refusal(refused), refused[0]["message"], findings=refused, checks=checks, held_out=held)
-    parent = red_on_parent(pkg, ident, inspection, inspection.verify_command) if red else None
+    parent = red_on_parent(pkg, ident, inspection, inspection.verify_command, hide=runner.hidden()) if red else None
     refused = [f for f in inspection.blocking() if f["kind"] == "tests_pass_on_parent"]
     if refused:
         return verdict(gate.refusal(refused), refused[0]["message"], findings=refused, checks=checks, held_out=held,
@@ -196,7 +198,7 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
                                                                              None)
         if verify is not None:
             tested = mutation.check(pkg, inspection, runner.here, verify, policy.run, timeout=policy.mutation_timeout,
-                                    ignore=[policy.acceptance])
+                                    ignore=[policy.acceptance], sandbox=runner.sandbox, hide=runner.hidden())
             weak = mutation.finding(tested)
             if weak:
                 inspection.add(weak)
