@@ -482,7 +482,9 @@ def _failed(pkg: Package, claim: cl.Claim, result: dict, checks: list[dict], che
 def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, policy: gate.Policy,
              lead: Path | None = None) -> dict | None:
     """Run `check` on the integration branch as it was before the merge, in the same worktree: held-out tests of
-    the items done there (the folder's and the store's), after setup. None if the worktree can't be moved there."""
+    the items done there (the folder's and the store's), after setup. None when it can't tell: the worktree can't be
+    moved there, or setup fails there (one failed install must not read as "main itself fails" and skip every other
+    claim in the run)."""
     if _git(tree, "checkout", "--detach", "--quiet", "--force", before).returncode != 0:
         return None
     box = Path(tempfile.mkdtemp(prefix="its-held-out-")) if (
@@ -500,8 +502,8 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
             runner.box = box
             if policy.commands.get("setup"):
                 setup = runner.setup(policy.commands["setup"], policy.run)
-                if not setup["passed"]:
-                    return setup
+                if not setup["passed"]:  # can't tell whether the check fails there: a flaky install isn't main's fault
+                    return None
             return runner.run(check, policy.run, black_box=box,
                               oracle=pipeline.oracle_entry(policy) if box is not None else None)
     except gitx.GitError:

@@ -230,14 +230,17 @@ def _cache(path: str) -> bool:
 def tree_changes(tree: Path, before: dict[str, str], folder: str) -> list[str]:
     """The files a check changed in `tree` that decide what later checks test: a committed file it changed or
     deleted, or a new code or test-config file. Output a test leaves (a new data file, a cache) isn't one. Files in
-    the acceptance folder are set up by `its` itself and left out."""
+    the acceptance folder are set up by `its` itself and left out, and so are new files in a cache folder (`dist/`,
+    `node_modules/`), but not a committed file there."""
     now = tree_state(tree)
     acceptance = folder.strip("/") + "/"
     changed = []
     for path in sorted(set(now) | set(before)):
-        if now.get(path) == before.get(path) or path.startswith(acceptance) or _cache(path):
+        if now.get(path) == before.get(path) or path.startswith(acceptance):
             continue
         status = now.get(path, "")
+        if status in ("??", "") and before.get(path) in ("??", None) and _cache(path):
+            continue  # a new cache file; a committed file is the work wherever it is, even in a folder named build/
         if status == "??" and not (tamper.is_code(path) or tamper.is_test_config(path)):
             continue
         changed.append(path)

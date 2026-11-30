@@ -325,7 +325,7 @@ def hide_acceptance(pkg: Package, worktree: Path, base: str) -> str | None:
     policy = gate.Policy.of(manifest or {}, base)
     prefix = gate.run_git(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     folder = prefix + policy.acceptance
-    if not gate.run_git(pkg.root, "ls-tree", "-d", "--name-only", base, "--", folder.rstrip("/"), check=False).strip():
+    if not gate.run_git(pkg.root, "ls-tree", "-d", "--name-only", "--full-tree", base, "--", folder.rstrip("/"), check=False).strip():
         return None
     proc = gitx.run(worktree, "sparse-checkout", "set", "--no-cone", "/*", f"!/{folder}")
     if proc.returncode != 0:
