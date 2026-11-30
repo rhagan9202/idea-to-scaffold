@@ -126,13 +126,30 @@ def _its_commit() -> str | None:
     return head if contained else None  # only a commit that has been pushed is installable
 
 
+def _its_release() -> str | None:
+    """The release tag (`v0.9.0b1`) of the `its` running now, when it was installed from a release's wheel or sdist
+    (a package index, or a file from the GitHub release): no `direct_url.json` from a git or editable install, and a
+    version that is a release, not a development build."""
+    from importlib import metadata
+
+    from . import __version__
+    try:
+        dist = metadata.distribution("idea-to-scaffold")
+    except metadata.PackageNotFoundError:
+        return None
+    if dist.read_text("direct_url.json") or dist.version != __version__:
+        return None
+    return None if re.search(r"dev|\+", __version__) else f"v{__version__}"
+
+
 def its_source(pkg: Package, warnings: list[str] | None = None) -> str:
     """What scaffolded CI installs `its` from: `its_source` in package.yaml, else ITS_SOURCE pinned to the commit
-    of the `its` doing the scaffolding, so CI keeps checking with the same rules until someone moves the pin."""
+    of the `its` doing the scaffolding, or to its release tag, so CI keeps checking with the same rules until
+    someone moves the pin."""
     configured = pkg.get("its_source")
     if configured:
         return str(configured)
-    commit = _its_commit()
+    commit = _its_commit() or _its_release()
     if commit:
         return f"{ITS_SOURCE}@{commit}"
     if warnings is not None:
