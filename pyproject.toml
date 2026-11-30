@@ -8,7 +8,8 @@ license = "MIT"
 dependencies = ["PyYAML>=6"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-xdist>=3.5", "ruff>=0.6"]
+dev = ["pytest>=8", "pytest-xdist>=3.5", "ruff>=0.6", "pytest-cov>=6", "coverage[toml]>=7.10", "hypothesis>=6.100",
+       "mypy>=1.11"]
 
 [project.scripts]
 its = "idea_to_scaffold.cli:main"
@@ -25,6 +26,7 @@ idea_to_scaffold = ["templates/**/*", "templates/**/.*", "templates/**/.*/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tools"]  # its_quality, the testing-standard checks (docs/testing.md)
 
 [tool.ruff]
 line-length = 140
@@ -33,3 +35,32 @@ extend-exclude = ["src/idea_to_scaffold/templates"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
+
+# The testing standard (docs/testing.md). Coverage is measured on branches; `its_quality.diffcov` holds each PR's
+# changed lines to a floor, and `its_quality.diffmut` mutation-tests them.
+[tool.coverage.run]
+branch = true
+source = ["src/idea_to_scaffold", "tools/its_quality"]
+omit = ["src/idea_to_scaffold/templates/*"]
+relative_files = true
+patch = ["subprocess"]  # `its` run as a subprocess by a test is measured too
+
+[tool.coverage.report]
+exclude_also = ["if __name__ == .__main__.:"]
+
+# New and rewritten modules are type-checked strictly: add each one to `files` as it lands. Older modules are read
+# for their types but their own errors aren't reported until they are rewritten.
+[tool.mypy]
+python_version = "3.10"
+strict = true
+mypy_path = ["src", "tools"]
+explicit_package_bases = true
+files = ["tools/its_quality"]
+
+[[tool.mypy.overrides]]
+module = ["idea_to_scaffold", "idea_to_scaffold.*"]
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = ["yaml"]
+ignore_missing_imports = true

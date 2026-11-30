@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [PEP 440](https://peps.python.org/pep-0440/). Until 1.0, a minor version can change the gate's defaults. A project
 keeps the rules it was scaffolded with until its `package.yaml` changes them ([migration](docs/migration.md)).
 
+## Unreleased
+
+### Development
+
+- A testing standard for every change to `its` ([testing](docs/testing.md)): unit and integration test layers
+  (`tests/unit/`, `tests/integration/`), Hypothesis property tests, `mypy --strict` for new modules, and a CI job
+  that holds the lines a pull request changed to 95% statement and branch coverage and mutation-tests them with the
+  gate's own mutator (`tools/its_quality`).
+
 ## [0.9.0b1] - unreleased
 
 The first beta, and the start of the feature freeze. Until 1.0, changes are limited to bug fixes, documentation and
