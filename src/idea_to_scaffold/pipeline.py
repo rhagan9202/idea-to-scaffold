@@ -230,14 +230,17 @@ def _cache(path: str) -> bool:
 def tree_changes(tree: Path, before: dict[str, str], folder: str) -> list[str]:
     """The files a check changed in `tree` that decide what later checks test: a committed file it changed or
     deleted, or a new code or test-config file. Output a test leaves (a new data file, a cache) isn't one. Files in
-    the acceptance folder are set up by `its` itself and left out."""
+    the acceptance folder are set up by `its` itself and left out, and so are new files in a cache folder (`dist/`,
+    `node_modules/`), but not a committed file there."""
     now = tree_state(tree)
     acceptance = folder.strip("/") + "/"
     changed = []
     for path in sorted(set(now) | set(before)):
-        if now.get(path) == before.get(path) or path.startswith(acceptance) or _cache(path):
+        if now.get(path) == before.get(path) or path.startswith(acceptance):
             continue
         status = now.get(path, "")
+        if status in ("??", "") and before.get(path) in ("??", None) and _cache(path):
+            continue  # a new cache file; a committed file is the work wherever it is, even in a folder named build/
         if status == "??" and not (tamper.is_code(path) or tamper.is_test_config(path)):
             continue
         changed.append(path)
@@ -264,14 +267,11 @@ def tree_changed_finding(check: Check, changed: list[str]) -> dict:
 
 
 def refill_box(tree: Path, folder: str, done: set[str], box: Path) -> None:
-    """Empty the black-box folder and copy the held-out tests in again, from the commit and the store, just before
-    the acceptance check runs."""
+    """Empty the black-box folder and copy the held-out tests in again, from the store and the commit (the store's
+    copy wins, as in `heldout.view`), just before the acceptance check runs."""
     for child in box.iterdir():
         shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
-    committed = heldout.folder_files(tree, folder)
-    copied = heldout.materialize(tree, box, done, committed)
-    heldout.materialize(tree, box, done, {k: v for k, v in heldout.store_files(tree).items() if k not in copied},
-                        from_store=True)
+    heldout.black_box_files(tree, box, done, heldout.folder_files(tree, folder), heldout.store_files(tree))
 
 
 LITERAL_MIN = 5  # a string literal this long, or a number this many digits long, is worth looking for
@@ -444,8 +444,11 @@ def merge_into(tree: Path, prefix: str, ref: str, message: str, generated: set[s
         for f in unresolved:  # generated files: take ours, regenerate below
             gitx.run(tree, "checkout", "--ours", "--", f)
             gitx.run(tree, "add", "--", f)
-        if gitx.run(tree, *who, "commit", "--no-edit", "--quiet").returncode != 0:
-            return {"reason": "conflict", "files": mine}
+        done = gitx.run(tree, *who, "commit", "--no-edit", "--quiet")
+        if done.returncode != 0:
+            return {"reason": "conflict", "files": mine,
+                    "message": "couldn't commit the merge after regenerating "
+                               f"{', '.join(mine)}: {(done.stderr or done.stdout).strip()}"}
     merged = Package.load(tree / prefix if prefix else tree)
     if link_package(merged):  # the merged docs may need fresh links and index
         gitx.run(tree, "add", "--all", "--", str(merged.planning_dir))

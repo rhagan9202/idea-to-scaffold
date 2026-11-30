@@ -30,7 +30,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout
+from . import gate, gitx, heldout, trust
 from .backlog import find_item, load_backlog
 from .contract import SCHEMA, WorkError
 from .locking import holding_lock
@@ -255,6 +255,7 @@ def move(pkg: Package, ident: str, *, push: bool = True) -> dict:
     if gitx.out(pkg.root, "diff", "--cached", "--name-only", check=False).strip():
         raise WorkError("dirty", "the index has staged changes; commit or unstage them first", details={"id": ident})
     with holding_lock(pkg):
+        before = gitx.out(pkg.root, "rev-parse", "HEAD", check=False).strip()
         content = {p: heldout.blob(pkg.root, b) for p, b in files.items()}
         stored = heldout.store_write(pkg.root, content, [], f"its heldout move {ident}: from {folder}/")
         top = cl.toplevel(pkg.root)
@@ -266,6 +267,8 @@ def move(pkg: Package, ident: str, *, push: bool = True) -> dict:
     if failed is not None:
         raise WorkError("git_error", f"couldn't take {folder}/ off {integration_branch(pkg)}: "
                         f"{(failed.stderr or failed.stdout).strip()}", details={"id": ident})
+    # the lead's own commit, on top of a trusted tip: trusted too, or the next land would refuse main (base_untrusted)
+    trust.record(pkg.root, integration_branch(pkg), "HEAD", after=before or None, remote=remote_of(pkg))
     excluded = _exclude(pkg, [f"/{folder}/"])
     return {"schema": SCHEMA, "ok": True, "id": ident, "moved": sorted(content), "commit": stored,
             "branch_commit": gitx.out(pkg.root, "rev-parse", "HEAD").strip(), "excluded": excluded,

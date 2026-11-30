@@ -154,7 +154,9 @@ the file's own line endings.
   `outside_touches` with `findings`, `changes_requested` or `not_reviewed`
   with `review`, `gate_error`, `base_moved`, `base_untrusted` (the integration
   branch moved during the land), `checkout_blocked`, `git_error`, `waiting`
-  with `blocked_by`, `no_claim`, `no_commits`, `not_done` or `dry_run`) and
+  with `blocked_by`, `no_claim`, `no_commits`, `not_done`, `dry_run`, or
+  `not_tried`: in a dry run, an adopted item's candidates after the first that
+  would land) and
   `message`. An adopted candidate's entry has `branch` (the candidate's
   name), `adopted: true`, `claim_branch` and `red_on_parent`.
 - `adopt`: `{id, title, claim, created, candidate, added, candidates, pushed,

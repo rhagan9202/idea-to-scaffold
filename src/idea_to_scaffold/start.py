@@ -307,7 +307,14 @@ def _start(
         raise WorkError("claimed", str(exc), details={"id": ident, "claim": exc.claim.to_dict()}) from exc
     except cl.GitError as exc:
         raise WorkError("git_error", str(exc), details={"id": ident}) from exc
-    held_out = hide_acceptance(pkg, path, v.base) if path is not None else None
+    try:
+        held_out = hide_acceptance(pkg, path, v.base) if path is not None else None
+    except WorkError:  # a worktree that shows the held-out tests is no claim to hand an agent: take it back
+        try:
+            cl.release_claim(pkg.root, ident, force=True, remote=True, base_ref=v.base)
+        except (cl.GitError, WorkError, OSError):
+            pass
+        raise
     return {
         "schema": SCHEMA, "ok": True, "id": ident, "previous_status": item.status, "status": item.status,
         "forced": forced, "claim": claim.to_dict(), "item": item_payload(pkg, item, items), "held_out": held_out,
@@ -325,7 +332,7 @@ def hide_acceptance(pkg: Package, worktree: Path, base: str) -> str | None:
     policy = gate.Policy.of(manifest or {}, base)
     prefix = gate.run_git(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     folder = prefix + policy.acceptance
-    if not gate.run_git(pkg.root, "ls-tree", "-d", "--name-only", base, "--", folder.rstrip("/"), check=False).strip():
+    if not gate.run_git(pkg.root, "ls-tree", "-d", "--name-only", "--full-tree", base, "--", folder.rstrip("/"), check=False).strip():
         return None
     proc = gitx.run(worktree, "sparse-checkout", "set", "--no-cone", "/*", f"!/{folder}")
     if proc.returncode != 0:

@@ -80,8 +80,13 @@ TEST_CONFIG_FILES = re.compile(
     r"|\.?pytest\.(ini|toml)|\.npmrc|\.yarnrc(\.yml)?|bunfig\.toml|\.pnpmfile\.cjs|\.node-options)$"
 )
 PYTEST11_RE = re.compile(r"pytest11")
-PY_SECTION_RE = re.compile(r"^\[(tool:pytest|pytest|tool\.pytest(\.[\w.]+)?)\]\s*$", re.M)
-SECTION_RE = re.compile(r"^\[[^\]]+\]\s*$", re.M)
+# A section header the way TOML and INI files allow it: spaces inside the brackets and around dots, quoted keys,
+# and a comment after it (`[ tool . "pytest" . ini_options ]  # x`).
+_KEY = r"""\s*["']?{}["']?\s*"""
+PY_SECTION_RE = re.compile(
+    r"^[ \t]*\[\s*(?:tool\s*:\s*pytest|pytest|" + _KEY.format("tool") + r"\." + _KEY.format("pytest")
+    + r"""(?:\.\s*["']?[\w-]+["']?\s*)*)\s*\][ \t]*(?:[#;].*)?$""", re.M)
+SECTION_RE = re.compile(r"^[ \t]*\[\[?[^\]\n]+\]\]?[ \t]*(?:[#;].*)?$", re.M)
 
 
 @dataclass
@@ -1037,17 +1042,31 @@ def _pytest11(text: str | None) -> str:
     return "\n".join(x for x in out if x)
 
 
-def _pytest_section(text: str | None) -> str:
+def _pytest_section(text: str | None, *, toml: bool = False) -> str:
+    """The pytest settings in a file, normalised for comparing two copies. A pyproject.toml is parsed where Python
+    can (3.11+), so a dotted key or a header written any way TOML allows is read as pytest reads it; one that won't
+    parse is compared whole."""
     if not text:
         return ""
-    m = PY_SECTION_RE.search(text)
-    if not m:
-        return ""
-    rest = text[m.end():]
-    nxt = SECTION_RE.search(rest)
-    while nxt and PY_SECTION_RE.match(nxt.group(0)):  # [tool.pytest.ini_options] then [tool.pytest.x]
-        nxt = SECTION_RE.search(rest, nxt.end())
-    return " ".join((rest[:nxt.start()] if nxt else rest).split())
+    if toml:
+        try:
+            import tomllib
+        except ImportError:  # Python 3.10: the header patterns below
+            tomllib = None
+        if tomllib is not None:
+            try:
+                data = tomllib.loads(text)
+            except ValueError:
+                return " ".join(text.split())
+            tool = data.get("tool")
+            pytest_settings = tool.get("pytest") if isinstance(tool, dict) else None
+            return json.dumps(pytest_settings, sort_keys=True, default=str) if pytest_settings is not None else ""
+    out: list[str] = []
+    for m in PY_SECTION_RE.finditer(text):
+        rest = text[m.end():]
+        nxt = SECTION_RE.search(rest)
+        out.append(" ".join((rest[:nxt.start()] if nxt else rest).split()))
+    return "\n".join(out)
 
 
 def _package_json_tests(text: str | None) -> str:
@@ -1102,7 +1121,8 @@ def config_findings(path: str, before: str | None, after: str | None,
         if name in ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"):  # all of it is pytest's
             same = (before or "").split() == (after or "").split()
         else:
-            same = _pytest_section(before) == _pytest_section(after)
+            toml = name == "pyproject.toml"
+            same = _pytest_section(before, toml=toml) == _pytest_section(after, toml=toml)
         if same:
             return []
         return [{"kind": "test_config_changed", "file": path,

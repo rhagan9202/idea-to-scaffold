@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from string import Template
 
+import yaml
+
 from . import blocks, gitx
 from .backlog import BacklogError, load_backlog
 from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
@@ -53,11 +55,16 @@ ORACLE_BLOCK = (
 def _oracle_commands(text: str, oracle: dict[str, str]) -> str:
     """package.yaml's commands for the oracle: `acceptance` set to the oracle's when it is unset or the stack's own,
     and `entry` added when it isn't there."""
-    head, sep, rest = text.partition("\ncommands:\n")
-    if not sep:
+    found = re.search(r"(?m)^commands:[ \t]*(?:#.*)?\n", text)
+    if not found:
         return text
+    head, sep, rest = text[:found.start()], text[found.start():found.end()], text[found.end():]
     body, end, tail = rest.partition("\n\n")
     lines = body.split("\n")
+    blank = 0
+    while lines and not lines[-1].strip():  # appended lines go before the block's trailing blank lines
+        lines.pop()
+        blank += 1
     command = oracle["acceptance"]
     quoted = f"'{command}'" if '"' in command else f'"{command}"'
     for i, line in enumerate(lines):
@@ -67,7 +74,17 @@ def _oracle_commands(text: str, oracle: dict[str, str]) -> str:
         lines.append(f"  acceptance: {quoted}   # the held-out tests, as an oracle (gate.acceptance_run)")
     if not any(re.match(r"^  entry:", ln) for ln in lines):
         lines.append(f'  entry: "{oracle["entry"]}"   # runs the program: the oracle\'s held-out tests drive it')
-    return head + sep + "\n".join(lines) + end + tail
+    return head + sep + "\n".join(lines + [""] * blank) + end + tail
+
+
+def _has_entry(text: str) -> bool:
+    """Whether package.yaml's text sets `commands.entry`, as YAML reads it."""
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return False
+    commands = data.get("commands") if isinstance(data, dict) else None
+    return isinstance(commands, dict) and bool(str(commands.get("entry") or "").strip())
 
 
 ITS_REPO = "https://github.com/rhagan9202/idea-to-scaffold"  # where scaffolded CI installs `its` from
@@ -109,13 +126,30 @@ def _its_commit() -> str | None:
     return head if contained else None  # only a commit that has been pushed is installable
 
 
+def _its_release() -> str | None:
+    """The release tag (`v0.9.0b1`) of the `its` running now, when it was installed from a release's wheel or sdist
+    (a package index, or a file from the GitHub release): no `direct_url.json` from a git or editable install, and a
+    version that is a release, not a development build."""
+    from importlib import metadata
+
+    from . import __version__
+    try:
+        dist = metadata.distribution("idea-to-scaffold")
+    except metadata.PackageNotFoundError:
+        return None
+    if dist.read_text("direct_url.json") or dist.version != __version__:
+        return None
+    return None if re.search(r"dev|\+", __version__) else f"v{__version__}"
+
+
 def its_source(pkg: Package, warnings: list[str] | None = None) -> str:
     """What scaffolded CI installs `its` from: `its_source` in package.yaml, else ITS_SOURCE pinned to the commit
-    of the `its` doing the scaffolding, so CI keeps checking with the same rules until someone moves the pin."""
+    of the `its` doing the scaffolding, or to its release tag, so CI keeps checking with the same rules until
+    someone moves the pin."""
     configured = pkg.get("its_source")
     if configured:
         return str(configured)
-    commit = _its_commit()
+    commit = _its_commit() or _its_release()
     if commit:
         return f"{ITS_SOURCE}@{commit}"
     if warnings is not None:
@@ -424,8 +458,14 @@ def scaffold(
         text = manifest.read_text(encoding="utf-8")
         oracle = oracle_commands(pkg.get("stack.language"), pkg.slug.replace("-", "_"))
         if oracle:
-            text = _oracle_commands(text, oracle)
-            block += ORACLE_BLOCK
+            changed = _oracle_commands(text, oracle)
+            if _has_entry(changed):
+                text = changed
+                block += ORACLE_BLOCK
+            else:  # oracle mode with no program to start would fail every held-out test: stay in-tree
+                result.warnings.append("package.yaml's commands block isn't laid out as its expects, so the held-out "
+                                       "tests run in-tree: set commands.entry and gate.acceptance_run: oracle to run "
+                                       "them as an oracle")
         manifest.write_text(text + ("" if text.endswith("\n") else "\n") + block, encoding="utf-8",
                             newline="\n")
     if pkg.playbooks_dir.is_dir():

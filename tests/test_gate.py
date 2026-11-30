@@ -391,6 +391,10 @@ def test_scaffolded_ci_pins_its(plan: Path, tmp_path: Path, monkeypatch):
     ci = (scaffold(plan, tmp_path / "a").path / ".github/workflows/ci.yml").read_text()
     assert f'"{sc.ITS_SOURCE}@0123456789abcdef"' in ci
     monkeypatch.setattr(sc, "_its_commit", lambda: None)
+    monkeypatch.setattr(sc, "_its_release", lambda: "v0.9.0b1")  # installed from a release's wheel
+    ci = (scaffold(plan, tmp_path / "c").path / ".github/workflows/ci.yml").read_text()
+    assert f'"{sc.ITS_SOURCE}@v0.9.0b1"' in ci
+    monkeypatch.setattr(sc, "_its_release", lambda: None)
     result = scaffold(plan, tmp_path / "b")
     assert any("unpinned" in w for w in result.warnings)
 

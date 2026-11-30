@@ -1,0 +1,64 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[PEP 440](https://peps.python.org/pep-0440/). Until 1.0, a minor version can change the gate's defaults. A project
+keeps the rules it was scaffolded with until its `package.yaml` changes them ([migration](docs/migration.md)).
+
+## [0.9.0b1] - unreleased
+
+The first beta, and the start of the feature freeze. Until 1.0, changes are limited to bug fixes, documentation and
+release work. Each section below covers one area of the work done before the beta.
+
+### Plan and scaffold
+
+- Chat-export import (`its import`), lite and full planning profiles (`its new`), validation (`its validate`,
+  `--trace`, `--sizing`) and cross-linking with nav blocks and a generated index (`its link`).
+- Scaffolds for the `python` and `node` stacks (plus `generic`), with adapters for Codex, Claude Code, Copilot and
+  Cursor, `HANDOFF.md`, CI, and `--github` to create the repository and protect it.
+
+### Work the backlog
+
+- One backlog, driven by `its next`, `start`, `show`, `done`, `block`, `drop`, `propose`, `promote` and `renumber`,
+  with JSON output on every command and a versioned contract of error and exit codes.
+- Parallel work: branch claims and worktrees, overlap checks from Touches, `its claims`, `its status` (the lead's
+  inbox, with `--watch`), and `its land`, which merges each finished branch and tests the merged result.
+- Vendor agents: `its brief` (with `--github` and `--retry`), `its adopt` with up to three candidates per item, and
+  `its gate` for any branch or pull request.
+- Headless launchers for `claude -p` and `codex exec`, `its done --result`, Stop hooks, a run ledger and
+  `its stats`.
+- `its review` for a second agent's review, with repro commands checked in a throwaway worktree.
+- `its drift` and `its verify`, which keep done items honest when their files change later.
+
+### The done gate
+
+- One gate pipeline shared by `done`, `land` and `gate`. It runs scope and tamper checks: deleted or weakened tests,
+  skips, test-config changes, agent-config changes and plan edits. It reads pytest and `node --test` reports, runs
+  red on parent, and adds lead-only waivers.
+- Held-out acceptance tests: per-item folders, a held-out store in `refs/its/held-out` that clones don't fetch,
+  black-box and oracle runs, and test-strength checks (mutation) on the lines a branch changed.
+- `its gate-audit`, which seeds known cheats and reports which ones the gate refuses.
+- The trusted gate: `its-gate.yml` on `pull_request_target`, with two jobs, and `its protect` to make both required
+  checks ([guide](docs/trusted-gate.md)).
+- A sandbox for checks on Linux. It cuts off the network, gives each check its own process space, hides the lead's
+  folders and runs without privileges (`gate.sandbox`).
+
+### Fixed in the beta review
+
+- A branch that removes its own item from the backlog is refused (`item_changed`).
+- A field written onto an item's Status line, such as `Satisfies` or `Done when`, is compared like any other.
+- pytest settings in `pyproject.toml` are read as TOML. Section headers with spaces, quotes or a trailing comment
+  are recognised in every pytest config file.
+- A check that rewrites a committed file under a folder named `build/`, `dist/`, `env/` or similar is caught.
+- `its start --worktree` hides the held-out tests when the package is in a subfolder of the repository.
+- A setup step that fails while land re-checks the integration branch no longer reads as "main itself fails", and
+  no longer skips every other claim.
+- `its heldout move` records its commit as trusted, so the next `its land` doesn't refuse the integration branch.
+- In CI, test-report findings name held-out tests only by count.
+- The black-box folder takes the store's copy of a test over the committed one, as the tree does.
+- A worktree whose held-out tests can't be hidden is released instead of left claimed.
+- `its scaffold` turns on oracle mode only when it could set `commands.entry`.
+- The land ledger records the commit the merge was checked on.
+- `its land --dry-run` names one candidate of an adopted item as the one that would land.
+- Text output no longer crashes when the commit that resolves conflicts in generated files fails.
+
+[0.9.0b1]: https://github.com/rhagan9202/idea-to-scaffold/releases/tag/v0.9.0b1

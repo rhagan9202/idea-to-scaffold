@@ -689,6 +689,9 @@ def land(out: Outcome, args: Namespace) -> None:
         if skip["reason"] == "dry_run":
             print(f"would land {skip['id']} ({skip['branch']})")
             continue
+        if skip["reason"] == "not_tried":
+            print(f"  then {skip['branch']}: {skip['message']}")
+            continue
         where = f" ({skip['branch']})" if skip.get("branch") else ""
         print(f"not landed: {skip['id']}{where}: {skip['message']}")
         for check in skip.get("checks", []):

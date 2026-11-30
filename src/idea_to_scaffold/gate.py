@@ -47,7 +47,7 @@ from . import claims as cl
 from . import deps, gitx, heldout, tamper
 from .backlog import BACKLOG, BRANCH_FIELDS, BacklogItem, check_proposal, parse_backlog
 from .checks import Settings
-from .ids import META_FILES, line_fields
+from .ids import FIELD_RE, META_FILES
 from .package import Package
 from .sandbox import parse as parse_sandbox
 from .touches import covered
@@ -454,10 +454,35 @@ def _items(text: str | None) -> dict[str, BacklogItem]:
     return {i.id: i for i in parse_backlog(text)} if text else {}
 
 
+RESIDUE_RE = re.compile(r"^[\s\-*+·|>]*$")  # what is left of a line once its fields are gone: a list marker or separators
+
+
+def _without_fields(line: str, drop: set[str]) -> str | None:
+    """`line` without the `drop` fields (each from its `**Name:**` to the next field), or None when nothing but
+    list markers and separators would be left. Only those fields go: another field on the same line still counts,
+    so a `**Satisfies:**` written onto the Status line is compared like any other."""
+    matches = list(FIELD_RE.finditer(line))
+    if not drop or not matches:
+        return line
+    kept, gone = [line[:matches[0].start()]], False
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(line)
+        if m.group(1).strip().lower() in drop:
+            gone = True
+        else:
+            kept.append(line[m.start():end])
+    if not gone:
+        return line
+    out = " · ".join(part.strip().strip("·").strip() for part in kept if part.strip().strip("·").strip())
+    prefix = re.match(r"^\s*(?:[-*+]\s+)?", line).group(0)
+    text = (prefix + out).rstrip()
+    return None if RESIDUE_RE.match(text) else text
+
+
 def _item_body(text: str, item: BacklogItem, drop: set[str] = frozenset()) -> str:
-    """An item's lines, without the lines holding any of the `drop` fields, for comparing two copies."""
+    """An item's lines, without the `drop` fields (and lines left with nothing else), for comparing two copies."""
     lines = text.split("\n")[item.heading_line:item.end_line]
-    kept = [ln.rstrip() for ln in lines if not {f.name.lower() for f in line_fields(ln)} & drop]
+    kept = [k for k in (_without_fields(ln.rstrip(), {d.lower() for d in drop}) for ln in lines) if k is not None]
     while kept and not kept[-1]:
         kept.pop()
     return "\n".join(kept)
@@ -516,6 +541,10 @@ def _plan_findings(pkg: Package, ident: str, texts: dict[str, str | None], resul
                 "kind": "item_changed", "file": rel,
                 "message": f"the branch changed {ident}'s plan (only its Status, Verified and Blocked fields are its "
                            f"own); change the plan on {result.base} first"})
+    if me is None and was is not None and (plan is not None or not plan_text):  # unless the base removed it too
+        result.add({
+            "kind": "item_changed", "file": rel,
+            "message": f"the branch removed {ident} from the backlog; change the plan on {result.base} first"})
     changed = []
     for other in sorted(set(mine) | set(forked)):
         if other == ident:
