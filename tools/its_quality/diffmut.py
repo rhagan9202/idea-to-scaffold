@@ -21,6 +21,7 @@ import os
 import queue
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -190,13 +191,17 @@ _SKIP_AT_ROOT = {".venv", "venv", "build", "dist", "coverage.json"}
 
 
 def copy_tree(repo: Path, dest: Path) -> None:
-    """Copy the working tree of `repo` (uncommitted changes included) without git, caches or build output."""
+    """Copy the working tree of `repo` (uncommitted changes included) without git, caches or build output. Every
+    copied file is writable by its owner, whatever it was in `repo`."""
     def ignore(folder: str, names: list[str]) -> set[str]:
         skip = {n for n in names if n in _SKIP_ANYWHERE or n.endswith(".egg-info")}
         if Path(folder) == repo:
             skip |= {n for n in names if n in _SKIP_AT_ROOT or n.startswith(".coverage")}
         return skip
-    shutil.copytree(repo, dest, ignore=ignore, symlinks=True)
+    def copy_writable(src: str, dst: str) -> None:  # mutants are written into the copy, read-only or not
+        shutil.copy2(src, dst)
+        os.chmod(dst, os.stat(dst).st_mode | stat.S_IWUSR)
+    shutil.copytree(repo, dest, ignore=ignore, symlinks=True, copy_function=copy_writable)
 
 
 def _env(copy: Path, roots: Sequence[str]) -> dict[str, str]:

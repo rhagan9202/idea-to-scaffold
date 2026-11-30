@@ -208,3 +208,14 @@ def test_copy_tree_keeps_symlinks_as_links(tmp_path):
         pytest.skip("this platform can't make symlinks here")
     copy_tree(repo, tmp_path / "copy")
     assert (tmp_path / "copy" / "link.py").is_symlink()
+
+
+def test_copy_tree_makes_read_only_files_writable_in_the_copy(tmp_path):
+    """Mutants are written into the copy, so a file read-only in the working tree must be writable there."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "locked.py").write_text("x = 1\n")
+    (repo / "locked.py").chmod(stat.S_IREAD)
+    copy_tree(repo, tmp_path / "copy")
+    assert (tmp_path / "copy" / "locked.py").stat().st_mode & stat.S_IWUSR
+    assert not (repo / "locked.py").stat().st_mode & stat.S_IWUSR  # the original is left as it was
