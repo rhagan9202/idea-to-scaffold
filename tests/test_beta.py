@@ -14,7 +14,7 @@ from idea_to_scaffold.cli import main
 from idea_to_scaffold.tamper import config_findings
 
 from .test_gate import TEST, claim, finish  # noqa: F401 - fixtures
-from .test_landing import git_identity, py, repo, work_on  # noqa: F401 - fixtures
+from .test_landing import git_identity, py, remote, repo, work_on  # noqa: F401 - fixtures
 from .test_parallel import git, run_json, set_field, waive
 from .test_trust import commit, kinds
 
@@ -168,3 +168,105 @@ def test_a_setup_that_fails_while_rechecking_main_isnt_main_failing(repo: Path, 
     code, out = run_json(capsys, "land", "--dir", str(repo), "--accept-base")
     skip = out["skipped"][0]
     assert code == 7 and skip["reason"] == "check_failed", out
+
+
+# --- minor: its heldout move is the lead's commit, so the next land trusts main ---------------------------------
+
+def test_land_after_heldout_move_trusts_main(repo: Path, remote: Path, capsys):
+    from .test_loop import finish as land_ready
+    from .test_loop import held_out
+    from .test_vendor import STORE
+    held_out(repo, {"T-2.1/test_store_held_out.py": STORE})
+    assert run_json(capsys, "land", "--dir", str(repo), "--accept-base")[0] in (0, 3)  # a person trusts main as it is
+    code, out = run_json(capsys, "heldout", "move", "T-2.1", str(repo))
+    assert code == 0, out
+    land_ready(repo, "T-2.2", "src/streak/streak.py", capsys)
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert out.get("error", {}).get("code") != "base_untrusted" and all(
+        s.get("reason") != "base_untrusted" for s in out.get("skipped", [])), out
+
+
+# --- minor: in CI, a test-report finding doesn't name the held-out tests -----------------------------------------
+
+def test_a_failures_hidden_finding_keeps_the_held_out_tests_names_out_of_the_log():
+    from idea_to_scaffold.pr_gate import _without_held_out_names
+    finding = {"kind": "failures_hidden", "check": "test", "command": "pytest",
+               "tests": ["tests/acceptance/T-2.1/test_x.py::test_add_returns_5", "tests/test_store.py::test_add"],
+               "message": "test exited 0, but pytest reported 2 failed (tests/acceptance/T-2.1/test_x.py::test_add_"
+                          "returns_5, tests/test_store.py::test_add); something changed the exit status"}
+    out = _without_held_out_names(finding, "tests/acceptance/", "tests/acceptance/")
+    assert out["tests"] == ["tests/test_store.py::test_add"] and out["held_out_hidden"] == 1
+    assert "test_add_returns_5" not in out["message"] and "tests/test_store.py::test_add" in out["message"]
+    acceptance = {**finding, "check": "acceptance"}
+    assert "test_store" not in _without_held_out_names(acceptance, "x/", "x/")["message"]
+    plain = {**finding, "tests": ["tests/test_store.py::test_add"]}
+    assert _without_held_out_names(plain, "tests/acceptance/", "tests/acceptance/") is plain
+
+
+# --- minor: a worktree whose held-out tests can't be hidden isn't left claimed -----------------------------------
+
+def test_a_failed_sparse_checkout_takes_the_claim_back(repo: Path, capsys, monkeypatch):
+    import subprocess
+
+    from idea_to_scaffold import start
+    (repo / "tests/acceptance/T-2.1").mkdir(parents=True, exist_ok=True)
+    (repo / "tests/acceptance/T-2.1/test_held.py").write_text("def test_x():\n    assert 1\n")
+    commit(repo, "held-out")
+    real = start.gitx.run
+
+    def run(cwd, *args, **kwargs):
+        if args and args[0] == "sparse-checkout":
+            return subprocess.CompletedProcess(args, 1, "", "sparse-checkout: refused")
+        return real(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(start.gitx, "run", run)
+    code, out = run_json(capsys, "start", "T-2.1", str(repo), "--worktree")
+    assert code != 0 and out["error"]["code"] == "git_error", out
+    monkeypatch.setattr(start.gitx, "run", real)
+    _, claims = run_json(capsys, "claims", str(repo))
+    assert [c for c in claims["claims"] if c["id"] == "T-2.1"] == [], claims
+    assert not (repo.parent / f"{repo.name}-T-2.1").exists()
+
+
+# --- minor: scaffold sets commands.entry whenever it turns oracle mode on -----------------------------------------
+
+@pytest.mark.parametrize("text", ["commands:\n  test: pytest\n", "name: x\ncommands:  # how to run it\n  test: pytest\n",
+                                  "name: x\ncommands:\n  test: pytest\n\n\ngate: {}\n"])
+def test_the_oracle_commands_go_into_a_commands_block_however_it_starts(text: str):
+    from idea_to_scaffold.scaffold import _has_entry, _oracle_commands
+    out = _oracle_commands(text, {"acceptance": "pytest tests/acceptance", "entry": "python -m app"})
+    assert _has_entry(out) and "acceptance: \"pytest tests/acceptance\"" in out
+
+
+def test_a_commands_block_its_cant_read_gets_no_oracle_mode():
+    from idea_to_scaffold.scaffold import _has_entry, _oracle_commands
+    assert not _has_entry(_oracle_commands("commands: {test: pytest}\n", {"acceptance": "a", "entry": "b"}))
+
+
+# --- minor: the land ledger records the base the merge was checked on --------------------------------------------
+
+def test_the_land_record_names_the_tip_it_merged_onto(repo: Path, capsys):
+    from idea_to_scaffold import ledger
+    from idea_to_scaffold.package import Package
+
+    from .test_loop import finish as land_ready
+    land_ready(repo, "T-2.1", "src/streak/store.py", capsys)
+    before = git(repo, "rev-parse", "HEAD").strip()
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code == 0, out
+    lines = (ledger.runs_dir(Package.load(repo)) / "T-2.1.jsonl").read_text().splitlines()
+    landed = [json.loads(ln) for ln in lines if '"event": "land"' in ln][-1]
+    assert landed["outcome"] == "landed" and landed["base"] == before != git(repo, "rev-parse", "HEAD").strip()
+
+
+# --- minor: land --dry-run names one candidate of an adopted item as the one that would land ---------------------
+
+def test_a_dry_run_says_only_the_first_passing_candidate_would_land(repo: Path, remote: Path, tmp_path: Path, capsys):
+    from .test_vendor import vendor_branch
+    vendor_branch(remote, tmp_path, "claude/store", {"src/streak/store.py": "def add(a, b):\n    return a + b\n"})
+    vendor_branch(remote, tmp_path, "copilot/store", {"src/streak/store.py": "def add(a, b):\n    return b + a\n"})
+    assert run_json(capsys, "adopt", "claude/store", "T-2.1", str(repo))[0] == 0
+    assert run_json(capsys, "adopt", "copilot/store", "T-2.1", str(repo))[0] == 0
+    _, out = run_json(capsys, "land", "--dir", str(repo), "--dry-run")
+    reasons = [s["reason"] for s in out["skipped"] if s["id"] == "T-2.1"]
+    assert reasons == ["dry_run", "not_tried"], out

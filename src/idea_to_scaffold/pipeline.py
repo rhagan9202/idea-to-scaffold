@@ -267,14 +267,11 @@ def tree_changed_finding(check: Check, changed: list[str]) -> dict:
 
 
 def refill_box(tree: Path, folder: str, done: set[str], box: Path) -> None:
-    """Empty the black-box folder and copy the held-out tests in again, from the commit and the store, just before
-    the acceptance check runs."""
+    """Empty the black-box folder and copy the held-out tests in again, from the store and the commit (the store's
+    copy wins, as in `heldout.view`), just before the acceptance check runs."""
     for child in box.iterdir():
         shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
-    committed = heldout.folder_files(tree, folder)
-    copied = heldout.materialize(tree, box, done, committed)
-    heldout.materialize(tree, box, done, {k: v for k, v in heldout.store_files(tree).items() if k not in copied},
-                        from_store=True)
+    heldout.black_box_files(tree, box, done, heldout.folder_files(tree, folder), heldout.store_files(tree))
 
 
 LITERAL_MIN = 5  # a string literal this long, or a number this many digits long, is worth looking for
@@ -447,8 +444,11 @@ def merge_into(tree: Path, prefix: str, ref: str, message: str, generated: set[s
         for f in unresolved:  # generated files: take ours, regenerate below
             gitx.run(tree, "checkout", "--ours", "--", f)
             gitx.run(tree, "add", "--", f)
-        if gitx.run(tree, *who, "commit", "--no-edit", "--quiet").returncode != 0:
-            return {"reason": "conflict", "files": mine}
+        done = gitx.run(tree, *who, "commit", "--no-edit", "--quiet")
+        if done.returncode != 0:
+            return {"reason": "conflict", "files": mine,
+                    "message": "couldn't commit the merge after regenerating "
+                               f"{', '.join(mine)}: {(done.stderr or done.stdout).strip()}"}
     merged = Package.load(tree / prefix if prefix else tree)
     if link_package(merged):  # the merged docs may need fresh links and index
         gitx.run(tree, "add", "--all", "--", str(merged.planning_dir))

@@ -83,7 +83,7 @@ def redacted(check: dict, folder: str, acceptance: str | None = None) -> dict:
     others: list[str] = []
     if isinstance(results, dict) and results.get("report") and check.get("name") != "acceptance":
         failed = results.get("failed_tests") or []
-        held = _held_out_tests(failed, (folder, acceptance or folder))
+        held = held_out_tests(failed, (folder, acceptance or folder))
         others = [t for t in failed if t not in held]
         what = f"{len(held)} held-out test(s)"
     elif isinstance(results, dict) and results.get("report"):
@@ -110,11 +110,12 @@ def shows_held_out(check: dict, *folders: str) -> bool:
         return True
     results = check.get("results") if isinstance(check.get("results"), dict) else {}
     if results.get("report"):
-        return bool(_held_out_tests(results.get("failed_tests") or [], folders))
+        return bool(held_out_tests(results.get("failed_tests") or [], folders))
     return any(f.strip("/") in str(check.get("output") or "") for f in folders if f)
 
 
-def _held_out_tests(tests: list[str], folders: tuple[str, ...]) -> list[str]:
+def held_out_tests(tests: list[str], folders: tuple[str, ...]) -> list[str]:
+    """The `tests` (report ids) that are in one of the acceptance `folders`."""
     tails = {"/" + f.strip("/") + "/" for f in folders if f}
     return [t for t in tests if any(tail in "/" + t.split("::", 1)[0] for tail in tails)]
 
@@ -385,6 +386,16 @@ def clear(tree: Path, folder: str) -> None:
         raise gitx.GitError(f"couldn't clear the held-out folder of {tree}: {proc.stderr.strip()}")
 
 
+def black_box_files(tree: Path, box: Path, done: set[str], committed: dict[str, str],
+                    stored: dict[str, str]) -> list[str]:
+    """Copy the held-out tests of the `done` items into the black-box folder `box`: the store's, and the committed
+    ones the store has no copy of. The store's copy wins, as it does in the tree (`view`), so the base and the merged
+    result never run different copies of one test. Returns the paths copied."""
+    copied = materialize(tree, box, done, stored, from_store=True)
+    copied += materialize(tree, box, done, {p: b for p, b in committed.items() if p not in stored})
+    return sorted(copied)
+
+
 def view(tree: Path, folder: str, done: set[str], *, store: bool = True, black_box: Path | None = None) -> dict | None:
     """Set up the held-out tests in the throwaway worktree `tree` for the items in `done`: the folders of items that
     aren't done are left out (`show_for`), and the store's files for done items are written into the acceptance
@@ -397,8 +408,7 @@ def view(tree: Path, folder: str, done: set[str], *, store: bool = True, black_b
     if black_box is not None:
         held = show_for(tree, folder, set())  # no item's tests stay in the tree
         committed = folder_files(tree, folder)
-        copied = materialize(tree, black_box, done, committed)
-        copied += [p for p in materialize(tree, black_box, done, stored, from_store=True) if p not in copied]
+        copied = black_box_files(tree, black_box, done, committed, stored)
         if held is None and not stored:
             return None
         owners = sorted({o for p in copied if (o := store_owner(p))})

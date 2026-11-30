@@ -307,7 +307,14 @@ def _start(
         raise WorkError("claimed", str(exc), details={"id": ident, "claim": exc.claim.to_dict()}) from exc
     except cl.GitError as exc:
         raise WorkError("git_error", str(exc), details={"id": ident}) from exc
-    held_out = hide_acceptance(pkg, path, v.base) if path is not None else None
+    try:
+        held_out = hide_acceptance(pkg, path, v.base) if path is not None else None
+    except WorkError:  # a worktree that shows the held-out tests is no claim to hand an agent: take it back
+        try:
+            cl.release_claim(pkg.root, ident, force=True, remote=True, base_ref=v.base)
+        except (cl.GitError, WorkError, OSError):
+            pass
+        raise
     return {
         "schema": SCHEMA, "ok": True, "id": ident, "previous_status": item.status, "status": item.status,
         "forced": forced, "claim": claim.to_dict(), "item": item_payload(pkg, item, items), "held_out": held_out,

@@ -250,7 +250,32 @@ def gate_ref(pkg: Package, ref: str = "HEAD", *, base: str | None = None, ident:
         acceptance = inspection.policy.acceptance
         out["checks"] = [heldout.redacted(c, folder, acceptance) if heldout.shows_held_out(c, folder, acceptance)
                          else c for c in out["checks"]]
+        for key in ("findings", "warnings"):
+            for i, f in enumerate(out.get(key) or []):
+                hidden = _without_held_out_names(f, folder, acceptance)
+                if hidden is not f:
+                    if out.get("message") == f.get("message"):
+                        out["message"] = hidden["message"]
+                    out[key][i] = hidden
     return out
+
+
+def _without_held_out_names(finding: dict, folder: str, acceptance: str) -> dict:
+    """A test-report finding (`failures_hidden`, `tests_skipped`) without the names of held-out tests, which a CI
+    log would show the agent: the count stays. The finding itself when it names none."""
+    tests = finding.get("tests")
+    if finding.get("kind") not in ("failures_hidden", "tests_skipped") or not isinstance(tests, list) or not tests:
+        return finding
+    held = tests if finding.get("check") == "acceptance" else heldout.held_out_tests(tests, (folder, acceptance))
+    if not held:
+        return finding
+    rest = [t for t in tests if t not in held]
+    what = "failed or errored" if finding["kind"] == "failures_hidden" else "skipped"
+    message = (f"{finding.get('check')} reported {len(held)} {what} held-out test(s), whose names are hidden"
+               + (f", and {', '.join(rest[:5])}" if rest else "")
+               + ("; it exited 0, so something changed the exit status" if finding["kind"] == "failures_hidden"
+                  else "") + "; the lead sees them with its gate --show-held-out")
+    return {**finding, "tests": rest, "held_out_hidden": len(held), "message": message}
 
 
 def _closed(inspection: gate.Inspection, base: str) -> dict | None:

@@ -179,7 +179,13 @@ def land(
             progress = True
             chosen: dict | None = None
             tried: list[dict] = []  # an adopted claim's candidates that didn't land, in the order they were tried
+            would: dict | None = None  # in a dry run, the first candidate that passes the gate
             for ref, cand in options:  # an adopted claim's candidates, in turn: the first that passes lands
+                if would is not None:
+                    tried.append({"id": claim.id, "branch": cand["name"] if cand else claim.branch,
+                                  "reason": "not_tried", "landed": False,
+                                  "message": f"tried only if {would['branch']} fails its checks"})
+                    continue
                 if chosen is not None:
                     tried.append({"id": claim.id, "branch": cand["name"] if cand else claim.branch,
                                   "reason": "not_chosen", "landed": False,
@@ -192,6 +198,9 @@ def land(
                     _record(pkg, claim, ref, cand, outcome, held_out)
                 if outcome["landed"]:
                     chosen = outcome
+                elif dry_run and outcome.get("reason") == "dry_run":
+                    would = {**outcome, "branch": outcome.get("branch") or (cand["name"] if cand else claim.branch)}
+                    tried.append(outcome)
                 elif outcome.get("reason") == "base_failing":
                     broken = outcome
                     break
@@ -249,7 +258,9 @@ def _record(pkg: Package, claim: cl.Claim, ref: str, cand: dict | None, outcome:
                   branch=cand["name"] if cand else claim.branch, adopted=bool(cand),
                   agent=cand.get("agent") if cand else None,
                   head=gitx.out(root, "rev-parse", "--verify", "--quiet", ref, check=False).strip() or None,
-                  base=gitx.out(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).strip() or None,
+                  base=gitx.out(root, "rev-parse", "--verify", "--quiet",  # a landed merge's first parent: the tip
+                                f"{outcome['commit']}^1" if outcome.get("landed") and outcome.get("commit") else "HEAD",
+                                check=False).strip() or None,
                   attempt=len(ledger.failures(pkg, claim.id)) + 1 if failed else None,
                   collateral=True if reason == "base_failing" else None,
                   **(ledger.failure_fields(outcome.get("checks"), why, acceptance=held_out) if failed else {}))
