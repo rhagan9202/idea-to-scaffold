@@ -33,7 +33,7 @@ from . import claims as cl
 from . import gate, gitx, heldout, judge, mutation, tamper
 from .backlog import BacklogItem
 from .checks import RESULT_KINDS, Check, checks_for, result_findings
-from .components import ComponentCheck, component_checks, selection_for
+from .components import ComponentCheck, component_checks, selection_for, suites
 from .gating import changed_tests, red_on_parent
 from .ids import META_FILES
 from .linker import link_package
@@ -207,8 +207,11 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
                        red_on_parent=parent)
     tested = None
     if acceptance and tree is not None and (strength or policy.mutation == "warn"):
-        verify = next((c for c in plan if c.name == "verify"), None) or next((c for c in plan if c.name == "test"),
-                                                                             None)
+        verify: Check | Callable[[str], Check | None] | None = next((c for c in plan if c.name == "verify"), None)
+        if verify is None and policy.components:  # each file's own tests: its component's, run in its folder
+            verify = _tests_of(policy)
+        elif verify is None:
+            verify = next((c for c in plan if c.name == "test"), None)
         if verify is not None:
             tested = mutation.check(pkg, inspection, runner.here, verify, policy.run, timeout=policy.mutation_timeout,
                                     ignore=[policy.acceptance], sandbox=runner.sandbox, hide=runner.hidden())
@@ -217,6 +220,15 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
                 inspection.add(weak)
     return verdict(None, f"{ident} passes the done gate", checks=checks, held_out=held, red_on_parent=parent,
                    strength=tested)
+
+
+def _tests_of(policy: gate.Policy) -> Callable[[str], Check | None]:
+    """The check that tests a file of a package with components: its component's `test`, in the component's folder,
+    or the top-level `test` for a file outside them all; None when no command tests it."""
+    def pick(path: str) -> Check | None:
+        found, _ = suites([path], policy.components, policy.commands.get("test") or "")
+        return Check(found[0].label, found[0].command, found[0].folder) if found else None
+    return pick
 
 
 def oracle_entry(policy: gate.Policy) -> str | None:

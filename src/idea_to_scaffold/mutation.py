@@ -9,8 +9,9 @@ whether they would catch a wrong implementation: agents write tests that are val
 - it makes small wrong versions of them, one at a time: a comparison flipped (`==` to `!=`, `<` to `>=`), an
   arithmetic or boolean operator swapped (`+` to `-`, `and` to `or`), a number moved by one, `True` for `False`, a
   returned value dropped (`return None`);
-- it runs the item's Verify (the test command when there is none) on each, without the held-out tests, and counts
-  the mutants that still pass: they are changes to the code the tests didn't notice.
+- it runs the item's Verify on each (when there is none: the test command, or in a package with components the
+  `test` of the component the mutated file is in, in its folder), without the held-out tests, and counts the
+  mutants that still pass: they are changes to the code the tests didn't notice.
 
 A survivor gives a `weak_tests` note (warn-only, for one release) with the score and a few of the survivors. Some
 survivors are equivalent mutants (they don't change what the code does); the note is for the lead or reviewer to
@@ -29,6 +30,7 @@ import io
 import re
 import time
 import tokenize
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -215,18 +217,23 @@ def _clear_bytecode(path: Path) -> None:
         compiled.unlink(missing_ok=True)
 
 
-def check(pkg: Package, inspection: gate.Inspection, here: Path, verify: Check, settings: Settings, *,
-          timeout: float = DEFAULT_TIMEOUT, ignore: list[str] = (), sandbox: Sandbox | None = None,
-          hide: list[Path] = ()) -> dict | None:
+def check(pkg: Package, inspection: gate.Inspection, here: Path, verify: Check | Callable[[str], Check | None],
+          settings: Settings, *, timeout: float = DEFAULT_TIMEOUT, ignore: list[str] = (),
+          sandbox: Sandbox | None = None, hide: list[Path] = ()) -> dict | None:
     """Run `verify` in the tree `here` once for each mutant of the changed lines, within `timeout` seconds in
-    all, leaving out the `ignore` paths (the held-out tests). Returns the result, or None with no mutant to try."""
-    mutants = mutants_for(pkg, inspection, here)
+    all, leaving out the `ignore` paths (the held-out tests). `verify` is one check for every mutant, or a function
+    that gives the check for a mutated file (a component's `test`, run in its folder), None for a file no command
+    tests: those aren't mutated, and the result names them (`not_run`). Returns the result, or None with no mutant
+    to try."""
+    made = [(mutant, verify(mutant.path) if callable(verify) else verify) for mutant in mutants_for(pkg, inspection, here)]
+    mutants = [(mutant, by) for mutant, by in made if by is not None]
+    left_out = list(dict.fromkeys(mutant.path for mutant, by in made if by is None))
     if not mutants:
         return None
     started = time.monotonic()
     killed: list[Mutant] = []
     survived: list[Mutant] = []
-    for mutant in mutants:
+    for mutant, by in mutants:
         left = timeout - (time.monotonic() - started)
         if left <= 1:
             break
@@ -235,16 +242,20 @@ def check(pkg: Package, inspection: gate.Inspection, here: Path, verify: Check, 
         try:
             target.write_text(mutant.text, encoding="utf-8", newline="")
             _clear_bytecode(target)
-            result = run_check(verify, here, Settings(settings.env, min(settings.timeout, left)), ignore=list(ignore),
+            result = run_check(by, here / by.folder if by.folder else here,
+                               Settings(settings.env, min(settings.timeout, left)), ignore=list(ignore),
                                sandbox=sandbox, hide=list(hide))
         finally:
             target.write_bytes(original)
             _clear_bytecode(target)
         (survived if result["passed"] else killed).append(mutant)
     ran = len(killed) + len(survived)
-    return {"command": verify.command, "mutants": len(mutants), "ran": ran, "killed": len(killed),
-            "survived": len(survived), "score": round(len(killed) / ran, 2) if ran else None,
-            "survivors": [m.to_dict() for m in survived[:SHOWN]], "timed_out": ran < len(mutants)}
+    out = {"command": ", ".join(dict.fromkeys(by.command for _, by in mutants)), "mutants": len(mutants), "ran": ran,
+           "killed": len(killed), "survived": len(survived), "score": round(len(killed) / ran, 2) if ran else None,
+           "survivors": [m.to_dict() for m in survived[:SHOWN]], "timed_out": ran < len(mutants)}
+    if left_out:
+        out["not_run"] = left_out
+    return out
 
 
 def finding(result: dict | None) -> dict | None:
