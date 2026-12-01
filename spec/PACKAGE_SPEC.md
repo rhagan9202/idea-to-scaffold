@@ -217,8 +217,12 @@ outside every component runs with the top-level `test`. One failing run makes th
 does. The result lists each run under `runs`, and a changed test no command runs under `not_run`. An item's Verify
 command, when it has one, still runs them all from the root.
 
-Not per component yet: the test-strength check still runs the item's Verify, or the top-level `test`; a component's
-`acceptance` command isn't run.
+The test-strength check (`gate.mutation`) follows them as well. With no Verify command on the item, each small
+change it tries in a component's code runs against that component's `test`, in its folder; code outside every
+component runs against the top-level `test`. Code no command tests isn't tried, and the result names it under
+`not_run`.
+
+Not per component yet: a component's `acceptance` command isn't run.
 
 A package without `components` is one program, checked with the top-level `commands`.
 

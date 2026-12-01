@@ -33,7 +33,9 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   and its JSON carries `components`.
 - Red on parent runs a component's new or changed tests with that component's `test` command, in its folder, when
   the item has no Verify command. Its result lists each run (`runs`) and any changed test no command runs
-  (`not_run`). The test-strength check isn't per component yet.
+  (`not_run`).
+- The test-strength check tries each change to a component's code against that component's `test` command, in its
+  folder, when the item has no Verify command. Code no command tests isn't tried and is named in `not_run`.
 
 ### Development
 
