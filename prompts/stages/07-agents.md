@@ -25,7 +25,17 @@ Using the approved package:
    commands: {setup, test, lint, run, acceptance}   # the stack's, from the primer's Stacks table
    artifacts: {<path>: <status>, ...}
    first_task: ""   # optional; HANDOFF names it. Otherwise agents run `its next`
+   components:      # only with a Repository components table in the architecture; one entry for each row
+     web:
+       path: apps/web
+       language: typescript    # typescript or python
+       commands: {setup: "pnpm install --frozen-lockfile", test: "pnpm test", lint: "pnpm lint", typecheck: "pnpm typecheck"}
+     api:
+       path: apps/api
+       language: python
+       commands: {setup: "uv sync", test: "uv run pytest", lint: "uv run ruff check ."}
    ```
+   With `components`, each component's commands run from its own folder and `test` is required. The top-level `commands` then hold only what runs from the repository root for the whole repository; set one to `"true"` when there is nothing to run there.
    `slug` must be lowercase letters, digits and hyphens.
 3. If this project has repeatable procedures beyond the defaults (implement-task, update-plan, write-adr), write extra playbooks at `playbooks/<name>.md` with front matter including a one-sentence `description`, and a numbered procedure ending in a done-check.
 4. Revise until I approve.

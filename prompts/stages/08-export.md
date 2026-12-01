@@ -6,6 +6,7 @@
    - Must FRs not covered by any backlog item
    - task lists anywhere other than `07-backlog.md`
    - `todo` items without a Verify command in backticks or a Touches line
+   - with `components` in `package.yaml`: `todo` items without a Components line, items that name a component `package.yaml` doesn't declare, and components that differ from the architecture's Repository components table
    - commands in `package.yaml` that differ from the stack's (primer, Stacks)
    - files still in `draft` or `review`
 2. Fix anything I agree to fix.

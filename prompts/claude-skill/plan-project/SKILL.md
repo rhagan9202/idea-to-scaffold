@@ -39,4 +39,5 @@ Start by reading `00-primer.md` and adopting its rules (treat it as if the user 
 - M1 is a walking skeleton, and every work item is in `07-backlog.md` and nowhere else.
 - IDs are written bare; `its link` (run by `its import`) adds the cross-links. If you wrote files directly, tell the user to run `its link <slug>-plan/`.
 - Every `todo` item has a Verify command in backticks and a Touches line (its scope).
+- A repository of several programs declares them as `components` in `package.yaml`, and every `todo` item has a Components line naming the ones it changes.
 - `AGENTS.md` has the eight required sections, and `package.yaml` the stack's commands from the primer's Stacks table, `acceptance` included.
