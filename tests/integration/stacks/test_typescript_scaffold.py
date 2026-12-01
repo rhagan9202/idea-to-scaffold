@@ -61,7 +61,8 @@ def test_r2_new_writes_the_typescript_stacks_manifest(tmp_path, capsys):
 
 def test_r2_new_refuses_a_stack_it_has_no_skeleton_for(tmp_path, capsys):
     assert main(["new", str(tmp_path / "plan"), "--stack", "rust"]) == 2
-    assert "invalid choice: 'rust' (choose from 'python', 'node', 'typescript')" in capsys.readouterr().err
+    error = capsys.readouterr().err.replace("'", "")  # argparse quotes the choices on some Python versions only
+    assert "argument --stack: invalid choice: rust (choose from python, node, typescript)" in error
     assert not (tmp_path / "plan").exists()
 
 
