@@ -99,14 +99,19 @@ LITE_DROPPED = ["planning/02-features.md", "planning/04-architecture.md", "plann
                 "planning/06-project-plan.md"]
 
 
-STACKS = ("python", "node")  # what `its new --stack` can fill in: the stacks `its scaffold` has a skeleton for
+STACKS = ("python", "node", "typescript")  # what `its new --stack` can fill in: the stacks `its scaffold` has a skeleton for
 # The template's stack lines for each stack but python, which the template has already.
 STACK_FIELDS = {"node": {"language": "node", "runtime": "22", "package_manager": "npm", "test": "node:test",
-                         "lint": ""}}
+                         "lint": ""},
+                "typescript": {"language": "typescript", "runtime": "22", "package_manager": "pnpm", "test": "vitest",
+                               "lint": "eslint"}}
 COMMAND_NOTES = {
     ("node", "test"): "the skeleton's test script leaves the held-out folder out",
     ("node", "lint"): "the node skeleton has no linter: the item that adds one sets this (npm run lint)",
     ("node", "acceptance"): "the held-out tests: its land and its gate run them",
+    ("typescript", "test"): "vitest.config.ts leaves the held-out folder out",
+    ("typescript", "lint"): "type-checks (tsc --noEmit), then ESLint",
+    ("typescript", "acceptance"): "the held-out tests: its land and its gate run them",
 }
 
 

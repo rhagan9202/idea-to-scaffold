@@ -26,7 +26,9 @@ top of it. CI enforces the parts a machine can check; the pull request template 
 7. **Type-checks new modules strictly.** New and rewritten modules are added to `files` under `[tool.mypy]` in
    `pyproject.toml` and must pass `mypy --strict`.
 8. **Tests outside tools twice.** Integrations with tools such as Vitest, Playwright and Docker are tested against
-   recorded output (reports, logs) in unit tests, and run for real in at least one CI job.
+   recorded output (reports, logs) in unit tests, and run for real in at least one CI job. The real runs are the
+   tests marked `real_tools` (`tests/integration/stacks/`): they need the network, so they run only with
+   `ITS_REAL_TOOLS=1`, which CI's `real-tools` job sets. With it set, a missing tool is a failure, not a skip.
 9. **Names requirements.** A test that proves a release requirement carries its ID in its name or docstring
    (for example `test_r5_vitest_report_is_read`), so each requirement traces to its tests.
 

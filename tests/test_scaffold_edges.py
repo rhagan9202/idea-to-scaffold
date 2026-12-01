@@ -27,10 +27,10 @@ def test_scaffold_refuses_to_target_its_own_source(plan: Path, tmp_path: Path):
 def test_unknown_stack_warns(plan: Path, tmp_path: Path):
     manifest = plan / "package.yaml"
     data = yaml.safe_load(manifest.read_text())
-    data["stack"]["language"] = "typescript"
+    data["stack"]["language"] = "rust"  # typescript has a skeleton now
     manifest.write_text(yaml.safe_dump(data))
     result = scaffold(plan, tmp_path / "out", git=False)
-    assert any("no skeleton for stack.language 'typescript'" in w for w in result.warnings)
+    assert any("no skeleton for stack.language 'rust'" in w for w in result.warnings)
     assert not (result.path / "pyproject.toml").exists()
 
 

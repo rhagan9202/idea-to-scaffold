@@ -30,14 +30,16 @@ A lite plan is the idea, the vision, the requirements and the backlog:
 - Every file starts with YAML front matter: `id`, `title`, `status` (draft | review | approved), `version`, `updated` (YYYY-MM-DD), `depends_on`.
 
 ## Stacks
-`its scaffold` writes a skeleton for two stacks. For them, use these commands as they are; any other stack gets an empty `src/` and `tests/`, and the commands you write.
+`its scaffold` writes a skeleton for three stacks. For them, use these commands as they are; any other stack gets an empty `src/` and `tests/`, and the commands you write.
 
 | `stack.language` | setup | test | lint | acceptance | an item's Verify |
 | --- | --- | --- | --- | --- | --- |
 | `python` | `uv sync` | `uv run pytest` | `uv run ruff check .` | `uv run pytest tests/acceptance` | `` `uv run pytest tests/test_store.py` `` |
 | `node` | `npm install` | `npm test` | `true` | `node --test "tests/acceptance/**/*.test.js"` | `` `node --test tests/store.test.js` `` |
+| `typescript` | `pnpm install --frozen-lockfile` | `pnpm test` | `pnpm typecheck && pnpm lint` | `pnpm exec vitest run --config vitest.acceptance.config.ts` | `` `pnpm exec vitest run tests/store.test.ts` `` |
 
 - The node skeleton's `package.json` has one script, `test`, and no linter. Name another script in `commands` (`npm run lint`) only if an item adds it, with `package.json` in its Touches; it fails on main until that item lands. Otherwise keep `lint: "true"`.
+- The typescript skeleton is TypeScript on pnpm with Vitest, ESLint and `tsc`. Its tests are `tests/**/*.test.ts`, and its `pnpm-lock.yaml` is committed: an item that adds a dependency has `package.json` and `pnpm-lock.yaml` in its Touches.
 - `node --test` takes files or quoted globs, never a folder: `node --test tests/acceptance/` fails.
 - `acceptance` runs the held-out tests, which a person writes in `tests/acceptance/<item ID>/` and agents never see. The test command leaves that folder out; never point it there.
 
