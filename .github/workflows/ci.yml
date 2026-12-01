@@ -12,7 +12,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -e '.[dev]'
-      - run: ruff check src tests
+      - run: ruff check src tests tools
+      # New and rewritten modules are type-checked strictly (docs/testing.md); the list is `files` in pyproject.toml
+      - run: mypy
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -47,3 +49,31 @@ jobs:
       - run: pytest -q -rfE -n auto -o faulthandler_timeout=300
         env:
           PYTHONUTF8: "1"
+  # The testing standard's checks on what a pull request changed (docs/testing.md): coverage of the changed lines
+  # and mutation testing on them. They compare with the pull request's base, so they only run on pull requests.
+  changed-lines:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      PYTHONPATH: tools
+      HYPOTHESIS_PROFILE: ci
+      SCOPE: --include src/idea_to_scaffold --include tools/its_quality --exclude src/idea_to_scaffold/templates
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e '.[dev]'
+      - name: Full suite with branch coverage
+        run: pytest -q -rfE -n auto -o faulthandler_timeout=300 --cov --cov-report=json:coverage.json
+      - name: Coverage of the changed lines (95% floor)
+        run: python -m its_quality.diffcov --base "origin/${{ github.base_ref }}" --fail-under 95 $SCOPE
+      - name: Mutation testing on the changed lines
+        run: python -m its_quality.diffmut --base "origin/${{ github.base_ref }}" $SCOPE -- tests/unit tests/integration

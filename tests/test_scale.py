@@ -96,6 +96,16 @@ def timed_status(capsys, root: Path, count: GitCount) -> tuple[float, int, int, 
     return seconds, count.count, code, json.loads(capsys.readouterr().out)
 
 
+def _measured() -> bool:
+    """Whether coverage is tracing this run: the changed-lines CI job runs the suite under coverage, which slows the
+    code being timed, so the time limit is checked only in the plain test jobs (the process count still is)."""
+    try:
+        import coverage
+    except ImportError:
+        return False
+    return coverage.Coverage.current() is not None
+
+
 def test_status_at_40_claims_takes_a_few_git_processes(repo: Path, capsys, monkeypatch):  # noqa: F811
     """The phase 18 gate: `its status` with 40 claims runs in under 0.5 s with under 100 git processes (it took 3.2 s
     and about 1,000 before). Every tip is read with one for-each-ref, one log and one cat-file, and merge-tree runs
@@ -114,7 +124,7 @@ def test_status_at_40_claims_takes_a_few_git_processes(repo: Path, capsys, monke
     assert clash == {"T-3.11": [{"id": "T-3.12", "files": ["src/streak/shared.py"]}],
                      "T-3.12": [{"id": "T-3.11", "files": ["src/streak/shared.py"]}]}
     assert cold[3] == warm[3]  # the caches change the cost, never the answer
-    if sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux") and not _measured():
         assert min(cold[0], warm[0]) < 0.5, (cold[0], warm[0])
 
 
