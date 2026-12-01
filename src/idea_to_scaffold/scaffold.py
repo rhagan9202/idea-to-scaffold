@@ -17,6 +17,7 @@ from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
 from .linker import link_package
 from .package import GENERATED_MARKER, Package, parse_front_matter, templates_dir
 from .stacks import node_test_files, oracle_commands, stack_name
+from .upgrade import ITS_REPO  # where scaffolded CI installs `its` from
 from .validate import Report, validate
 
 SCAFFOLD_WARN = {"dependency_added": "enforce it once the lockfile is committed, or the first setup trips it"}
@@ -87,7 +88,6 @@ def _has_entry(text: str) -> bool:
     return isinstance(commands, dict) and bool(str(commands.get("entry") or "").strip())
 
 
-ITS_REPO = "https://github.com/rhagan9202/idea-to-scaffold"  # where scaffolded CI installs `its` from
 ITS_SOURCE = f"git+{ITS_REPO}"
 
 

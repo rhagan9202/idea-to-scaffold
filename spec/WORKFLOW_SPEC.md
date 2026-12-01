@@ -330,6 +330,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `diverged` | 1 | `land --fetch`: the integration branch and its remote copy have diverged |  |
 | `drifted` | 8 | `drift --check`: a done item's files changed after it was verified, or it was never verified | `drifted`, `unverified` |
 | `duplicate_id` | 1 | an ID is defined more than once in the backlog | `ids` |
+| `editable_install` | 1 | `upgrade`: this `its` runs from a checkout (an editable install), which is updated with git, not by an installer | `target` |
 | `exists` | 1 | `propose`: that proposal exists already |  |
 | `fetch_failed` | 11 | `--fetch`: fetching the remote failed | `remote` |
 | `gate_error` | 1 | `done`, `review`, `gate`: the gate couldn't compare the branch (git couldn't answer, or the branch is set up wrong), so nothing passed |  |
@@ -351,6 +352,7 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `no_item` | 12 | `gate --require-item`: the branch names no backlog item |  |
 | `no_package` | 1 | no planning package was found |  |
 | `no_reason` | 1 | `block`, `waive`: `--reason` is missing |  |
+| `no_release` | 1 | `upgrade`: there is no release to move to (none is tagged, only pre-releases are and `--pre` wasn't given, or `--to` names a tag that isn't a release) |  |
 | `no_result` | 1 | `done --result`: the agent's run ended without a result; nothing was marked | `result_file` |
 | `no_status` | 1 | `done`: the item has no Status field |  |
 | `no_touches` | 12 | `gate`: the item has no Touches on the base, so the gate can't tell what the branch may change |  |
@@ -382,6 +384,8 @@ spec/WORKFLOW_SPEC.md` rewrites them), so a new code is added there:
 | `too_many_candidates` | 1 | `adopt`: the item has `gate.max_candidates` candidate branches already | `candidates`, `max_candidates` |
 | `trust_record_unreadable` | 7 | `land`, `gate`: the record of which integration-branch commits `its` trusts can't be read, or is gone for a branch `its` recorded before; a person looks, then `land --accept-base` writes it again | `integration_branch` |
 | `uncovered` | 1 | `validate --trace`: a Must acceptance criterion has no test that names it | `uncovered` |
+| `upgrade_failed` | 1 | `upgrade`: the installer exited with an error; `its` is as it was | `command`, `output` |
+| `upgrade_unreachable` | 11 | `upgrade`: the releases couldn't be read (git isn't installed, or the network or the repository couldn't be reached) |  |
 | `usage` | 2 | the command line is wrong |  |
 | `use_done` | 1 | `set-status`: an item becomes done only through `its done` or `its land`, which run the gate |  |
 | `use_waive` | 1 | an `--allow-*` flag, which is gone: the lead waives with `its waive` | `flag` |

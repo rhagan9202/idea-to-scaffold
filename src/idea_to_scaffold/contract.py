@@ -104,6 +104,8 @@ ERRORS: dict[str, Code] = {
     "diverged": Code("`land --fetch`: the integration branch and its remote copy have diverged"),
     "duplicate_id": Code("an ID is defined more than once in the backlog", fields=("ids",)),
     "exists": Code("`propose`: that proposal exists already"),
+    "editable_install": Code("`upgrade`: this `its` runs from a checkout (an editable install), which is updated "
+                             "with git, not by an installer", fields=("target",)),
     "fetch_failed": Code("`--fetch`: fetching the remote failed", (EXIT_RETRY,), ("remote",)),
     "gate_error": Code("`done`, `review`, `gate`: the gate couldn't compare the branch (git couldn't answer, or "
                        "the branch is set up wrong), so nothing passed"),
@@ -132,6 +134,8 @@ ERRORS: dict[str, Code] = {
                        "was implemented", (EXIT_REFUSED,), ("findings", "warnings")),
     "no_fork_point": Code("`done` on the integration branch: no start was recorded for the item, so the gate can't "
                           "tell which commits are its work; `its start <ID> --force` records one", (EXIT_REFUSED,)),
+    "no_release": Code("`upgrade`: there is no release to move to (none is tagged, only pre-releases are and "
+                       "`--pre` wasn't given, or `--to` names a tag that isn't a release)"),
     "no_package": Code("no planning package was found"),
     "no_reason": Code("`block`, `waive`: `--reason` is missing"),
     "no_result": Code("`done --result`: the agent's run ended without a result; nothing was marked",
@@ -198,6 +202,10 @@ ERRORS: dict[str, Code] = {
     "trust_record_unreadable": Code("`land`, `gate`: the record of which integration-branch commits `its` trusts can't be "
                                     "read, or is gone for a branch `its` recorded before; a person looks, then "
                                     "`land --accept-base` writes it again", (EXIT_NOT_LANDED,), ("integration_branch",)),
+    "upgrade_failed": Code("`upgrade`: the installer exited with an error; `its` is as it was",
+                           fields=("command", "output")),
+    "upgrade_unreachable": Code("`upgrade`: the releases couldn't be read (git isn't installed, or the network or "
+                                "the repository couldn't be reached)", (EXIT_RETRY,)),
     "usage": Code("the command line is wrong", (EXIT_USAGE,)),
     "use_done": Code("`set-status`: an item becomes done only through `its done` or `its land`, which run the gate"),
     "use_waive": Code("an `--allow-*` flag, which is gone: the lead waives with `its waive`", fields=("flag",)),
