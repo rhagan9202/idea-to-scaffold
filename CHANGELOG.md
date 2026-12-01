@@ -20,7 +20,10 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 - `package.yaml` can declare `components`: the parts of a repository that are built and checked on their own, each
   with a folder, a language (`python` or `typescript`) and its own commands (`setup`, `test`, `lint`, `typecheck`,
   `acceptance`). `its validate` fails on one that isn't well formed, and on two that share a folder
-  ([package spec, section 3](spec/PACKAGE_SPEC.md)). Nothing else reads them yet.
+  ([package spec, section 3](spec/PACKAGE_SPEC.md)).
+- A backlog item names the components it belongs to (`- **Components:** web, api`). When `package.yaml` declares
+  components, `its validate` fails on an open item that names none and on a name that isn't declared. `its show`
+  and the other JSON outputs of an item carry `components`.
 
 ### Development
 

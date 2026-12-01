@@ -46,7 +46,7 @@ def test_r1_a_package_without_components_has_none(plan):
     assert (found.items, found.problems) == ([], [])
 
 
-def test_r1_package_yaml_declares_components(plan, capsys):
+def test_r1_package_yaml_declares_components(plan):
     before = validate(Package.load(plan))
     found = Package.load(_declare(plan, GOOD)).components
     assert found.problems == []
@@ -57,9 +57,8 @@ def test_r1_package_yaml_declares_components(plan, capsys):
         Component("api", "apps/api", "python", {"test": "uv run pytest", "lint": "uv run ruff check ."}),
     ]
     after = validate(Package.load(plan))
-    assert (after.errors, after.warnings) == (before.errors, before.warnings)  # declaring them changes nothing else
-    code, out = _validate(capsys, plan, "--json")
-    assert code == 0 and json.loads(out)["valid"] is True
+    # Declaring them is no error in itself: the only new ones are what R3 asks of the open items.
+    assert before.errors == [] and all("has no Components" in e for e in after.errors)
 
 
 BAD = """
@@ -84,12 +83,13 @@ def test_r1_validate_fails_on_components_that_are_not_well_formed(plan, capsys):
     code, out = _validate(capsys, _declare(plan, BAD), "--json")
     payload = json.loads(out)
     assert code == 1 and payload["valid"] is False and payload["ok"] is False
-    assert payload["errors"] == BAD_ERRORS and payload["error"]["code"] == "invalid"
+    assert payload["errors"][:4] == BAD_ERRORS and payload["error"]["code"] == "invalid"
+    assert not any("package.yaml" in e for e in payload["errors"][4:])
     code, out = _validate(capsys, plan)
     assert code == 1
     for error in BAD_ERRORS:
         assert f"ERROR   {error}\n" in out
-    assert "package has 4 error(s)" in out
+    assert f"package has {len(payload['errors'])} error(s)" in out
 
 
 @pytest.mark.parametrize("text, error", [
@@ -107,7 +107,7 @@ def test_r1_validate_fails_on_components_that_are_not_well_formed(plan, capsys):
 ])
 def test_r1_what_yaml_reads_is_checked_as_it_was_read(plan, text, error):
     report = validate(Package.load(_declare(plan, text)))
-    assert report.errors == [error] and not report.valid
+    assert [e for e in report.errors if e.startswith("package.yaml")] == [error] and not report.valid
 
 
 def test_r1_an_empty_components_key_is_a_package_without_components(plan):

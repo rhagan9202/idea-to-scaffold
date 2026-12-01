@@ -131,6 +131,9 @@ def test_r1_a_path_is_kept_as_folders_from_the_repository_root(written, path):
     ("C:/apps/web", "'C:/apps/web' must be relative to the repository root"),
     ("c:apps", "'c:apps' must be relative to the repository root"),
     ("~/apps/web", "'~/apps/web' must be relative to the repository root"),
+    ("./~", "'./~' must be relative to the repository root"),       # what is left once `./` is dropped
+    ("./C:/web", "'./C:/web' must be relative to the repository root"),
+    (".//~/web", "'.//~/web' must be relative to the repository root"),
     (".", "'.' can't be the repository root: a component is a folder inside it"),
     ("./", "'./' can't be the repository root: a component is a folder inside it"),
     ("././/", "'././/' can't be the repository root: a component is a folder inside it"),

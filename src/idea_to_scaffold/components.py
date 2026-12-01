@@ -31,6 +31,9 @@ SETTINGS = ("path", "language", "commands")
 _NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", re.ASCII)
 _ABSOLUTE = re.compile(r"/|~|[A-Za-z]:")
 _PATTERN = re.compile(r"[*?\[\]]")
+_BETWEEN_NAMES = re.compile(r"[,`\s]+")
+NO_NAME = ("—", "-", "–", "none", "n/a")  # what a backlog field holds when it is left empty on purpose
+CLOSED = ("done", "dropped")  # item statuses that are history: validate leaves their components alone
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,7 @@ class Components:
     with the rest."""
     items: list[Component] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    written: list[str] = field(default_factory=list)  # every name written as text, well formed or not
 
     @property
     def names(self) -> list[str]:
@@ -83,6 +87,8 @@ def clean_path(written: object) -> tuple[str, str]:
     parts = [part.strip() for part in text.split("/") if part.strip() not in ("", ".")]
     if not parts:
         return "", f"{written!r} can't be the repository root: a component is a folder inside it"
+    if _ABSOLUTE.match(parts[0]):  # `./~` and `./C:` are `~` and `C:` once the `./` is dropped
+        return "", f"{written!r} must be relative to the repository root"
     if ".." in parts:
         return "", f"{written!r} can't leave the repository (..)"
     if parts[0].casefold() == ".git":
@@ -143,6 +149,8 @@ def parse_components(raw: object) -> Components:
         found.problems.append(f"components must be a mapping of name: {{path, language, commands}}, not {_kind(raw)}")
         return found
     for name, entry in raw.items():
+        if isinstance(name, str):
+            found.written.append(name)
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             found.problems.append(f"components: the name {name!r} must be lowercase letters, digits and hyphens, "
                                   "starting with a letter (web, api, admin-ui)")
@@ -170,3 +178,31 @@ def parse_components(raw: object) -> Components:
                 found.items.append(component)
         found.problems += problems
     return found
+
+
+def parse_names(value: str) -> list[str]:
+    """The component names in a backlog item's `Components` field (`web, api`), each once, in the order written.
+    Commas, spaces and backticks separate names; a dash or `none` is no name."""
+    names: list[str] = []
+    for name in _BETWEEN_NAMES.split(value):
+        if name and name.lower() not in NO_NAME and name not in names:
+            names.append(name)
+    return names
+
+
+def item_problems(named: list[str], status: str, components: Components) -> list[str]:
+    """What is wrong with the components a backlog item names, given its status and what package.yaml declares.
+    An open item names at least one; a name must be one package.yaml declares. A `done` or `dropped` item is
+    history and is left alone, and a `proposed` one need not name any yet."""
+    if status in CLOSED:
+        return []
+    known = components.written
+    if not known:
+        if named and not components.problems:
+            return [f"Components names {', '.join(named)}, but package.yaml declares no components"]
+        return []
+    if not named:
+        return [] if status == "proposed" else [
+            f"has no Components: name the components it belongs to ({', '.join(known)})"]
+    return [f"Components names {name}, which package.yaml doesn't declare (the components are {', '.join(known)})"
+            for name in named if name not in known]

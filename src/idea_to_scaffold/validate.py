@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from . import blocks, fit, gitx
 from .backlog import RISKS, bad_touches, find_cycles, load_backlog, proposal_problems
+from .components import item_problems
 from .gate import Policy
 from .ids import (
     ID_RE,
@@ -118,6 +119,7 @@ def _check_backlog(pkg: Package, defined: set[str], must_frs: set[str], r: Repor
     items = load_backlog(pkg)
     require_touches = Policy.of(pkg.manifest, "working tree").mode("no_touches") == "enforce"
     bare: list[str] = []  # open items with no Touches
+    components = pkg.components
     if pkg.path_of("planning/07-backlog.md").is_file() and not items:
         r.warnings.append("planning/07-backlog.md: no backlog items (### T-n.m headings) found")
     ids = {i.id for i in items}
@@ -168,6 +170,7 @@ def _check_backlog(pkg: Package, defined: set[str], must_frs: set[str], r: Repor
         risk = item.get("Risk").lower()
         if risk and risk not in RISKS:
             r.warnings.append(f"{ident}: Risk {item.get('Risk')!r} should be one of {', '.join(RISKS)}; it counts as normal")
+        r.errors.extend(f"{ident}: {problem}" for problem in item_problems(item.components, status, components))
         for path in item.touches:
             if bad_touches(path):
                 r.errors.append(f"{ident}: Touches {path!r} must be a relative path inside the repository")
