@@ -287,10 +287,16 @@ class Selection:
     components: list[Component]  # in declared order
     reasons: dict[str, str]      # name -> why it runs, for the report
     everything: str | None       # the changed file outside the components that made every one run, if one did
+    declared: tuple[str, ...] = ()  # every component's name, run or not
 
     @property
     def names(self) -> list[str]:
         return [component.name for component in self.components]
+
+    def to_dict(self) -> dict[str, object]:
+        """For a report: which components there are, which ran, why, and the outside file behind `everything`."""
+        return {"declared": list(self.declared), "ran": self.names, "reasons": dict(self.reasons),
+                "everything": self.everything}
 
 
 def select(changed: Touched, components: Sequence[Component]) -> Selection:
@@ -299,16 +305,17 @@ def select(changed: Touched, components: Sequence[Component]) -> Selection:
     runs them all."""
     if not components:
         return Selection([], {}, None)
+    declared = tuple(component.name for component in components)
     shared = next((path for path in changed.outside if not is_doc(path)), None)
     if shared is not None:
         return Selection(list(components), {c.name: f"{shared} is outside every component" for c in components},
-                         shared)
+                         shared, declared)
     chosen = [c for c in components if c.name in changed.by_component]
     reasons = {}
     for component in chosen:
         first, *rest = changed.by_component[component.name]
         reasons[component.name] = f"{first} and {len(rest)} more changed" if rest else f"{first} changed"
-    return Selection(chosen, reasons, None)
+    return Selection(chosen, reasons, None, declared)
 
 
 @dataclass(frozen=True)
@@ -329,3 +336,8 @@ def component_checks(selection: Selection, *names: str) -> list[ComponentCheck]:
     return [ComponentCheck(component.name, component.path, name, component.commands[name])
             for component in selection.components for name in (names or CHECKS)
             if component.commands.get(name, "").strip() not in ("", "true")]
+
+
+def selection_for(changes: Iterable[_Change], components: Sequence[Component]) -> Selection:
+    """The components whose checks run for a branch's `changes` (the gate's list of them)."""
+    return select(touched(changed_paths(changes), components), components)

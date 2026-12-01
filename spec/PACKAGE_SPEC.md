@@ -204,6 +204,16 @@ of no other. Two kinds of file outside every component decide differently:
   component's checks;
 - any other file (a root lockfile, a workspace file, CI) can break any component, so it runs them all.
 
+`its done`, `its land` and `its gate` apply this. Their plan is the item's Verify, then the top-level `test` and
+`lint` if they are set (the repository-wide checks, run from the root), then each selected component's checks as
+`web:test`, `web:lint`, `web:typecheck`, run in the component's folder. In a fresh tree the top-level `setup` runs
+first, then each selected component's `setup` in its folder (`web:setup`). The components are the integration
+branch's, as every setting the gate trusts is. A component whose folder isn't in the tree fails its check. The gate's
+JSON carries `components` (`declared`, `ran`, `reasons`, `everything`).
+
+Not per component yet: red on parent and the test-strength check still run the item's Verify, or the top-level
+`test`; a component's `acceptance` command isn't run.
+
 A package without `components` is one program, checked with the top-level `commands`.
 
 `node --test` takes files or globs, never a folder: `node --test tests/acceptance/`
