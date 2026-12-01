@@ -11,13 +11,13 @@ from string import Template
 
 import yaml
 
-from . import blocks, gitx
+from . import blocks, gitx, pin
 from .backlog import BacklogError, load_backlog
 from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
 from .linker import link_package
 from .package import GENERATED_MARKER, Package, parse_front_matter, templates_dir
 from .stacks import node_test_files, oracle_commands, stack_name
-from .upgrade import ITS_REPO  # where scaffolded CI installs `its` from
+from .upgrade import DISTRIBUTION, ITS_REPO, installed_direct_url  # ITS_REPO: where scaffolded CI installs `its` from
 from .validate import Report, validate
 
 SCAFFOLD_WARN = {"dependency_added": "enforce it once the lockfile is committed, or the first setup trips it"}
@@ -92,21 +92,8 @@ ITS_SOURCE = f"git+{ITS_REPO}"
 
 
 def _its_commit() -> str | None:
-    """The commit of the `its` running now, when it can be known: from pip's record of a git install, or from the
+    """The commit of the `its` running now, when it can be known: from the record of a git install, or from the
     git checkout an editable install runs from (only when that checkout is clean and its origin is ITS_REPO)."""
-    from importlib import metadata
-    try:
-        dist = metadata.distribution("idea-to-scaffold")
-        raw = dist.read_text("direct_url.json")
-    except metadata.PackageNotFoundError:
-        raw = None
-    if raw:
-        try:
-            commit = json.loads(raw).get("vcs_info", {}).get("commit_id")
-        except (ValueError, AttributeError):
-            commit = None
-        if commit:
-            return str(commit)
     here = Path(__file__).resolve().parent
 
     def git(*args: str) -> str | None:
@@ -116,30 +103,20 @@ def _its_commit() -> str | None:
             return None
         return proc.stdout.strip() if proc.returncode == 0 else None
 
-    origin = (git("remote", "get-url", "origin") or "").removesuffix(".git").rstrip("/")
-    if not origin.replace(":", "/").endswith("/" + ITS_REPO.removeprefix("https://github.com/")):
-        return None
-    if git("status", "--porcelain", "--untracked-files=no") != "":
-        return None
-    head = git("rev-parse", "HEAD")
-    contained = git("branch", "-r", "--contains", head) if head else None
-    return head if contained else None  # only a commit that has been pushed is installable
+    return pin.installed_commit(installed_direct_url()) or pin.checkout_commit(git, ITS_REPO)
 
 
 def _its_release() -> str | None:
     """The release tag (`v0.9.0b1`) of the `its` running now, when it was installed from a release's wheel or sdist
-    (a package index, or a file from the GitHub release): no `direct_url.json` from a git or editable install, and a
-    version that is a release, not a development build."""
+    (a package index, or a file from the GitHub release)."""
     from importlib import metadata
 
     from . import __version__
     try:
-        dist = metadata.distribution("idea-to-scaffold")
+        installed = metadata.version(DISTRIBUTION)
     except metadata.PackageNotFoundError:
-        return None
-    if dist.read_text("direct_url.json") or dist.version != __version__:
-        return None
-    return None if re.search(r"dev|\+", __version__) else f"v{__version__}"
+        installed = None
+    return pin.release_tag(installed_direct_url(), installed, __version__)
 
 
 def its_source(pkg: Package, warnings: list[str] | None = None) -> str:

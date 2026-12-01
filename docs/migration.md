@@ -9,7 +9,7 @@ there.
 
 ## Before you start
 
-1. Upgrade `its` (see the README's install section) and run `its --version`.
+1. Upgrade `its` with `its upgrade` and run `its --version`.
 2. Move the pin in CI. Scaffolded workflows install `its` from the commit that scaffolded them. In both
    `.github/workflows/ci.yml` and `its-gate.yml`, replace the commit after `@` in
    `git+https://github.com/rhagan9202/idea-to-scaffold@...` with `v0.9.0b1`. Set `its_source` in `package.yaml` to
