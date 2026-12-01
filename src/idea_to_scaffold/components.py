@@ -341,3 +341,43 @@ def component_checks(selection: Selection, *names: str) -> list[ComponentCheck]:
 def selection_for(changes: Iterable[_Change], components: Sequence[Component]) -> Selection:
     """The components whose checks run for a branch's `changes` (the gate's list of them)."""
     return select(touched(changed_paths(changes), components), components)
+
+
+# --- which test command runs which test files --------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Suite:
+    """A test command and the changed test files it is the one to run."""
+    label: str              # `test` for the top-level command, `web:test` for a component's
+    command: str
+    folder: str             # where it runs: the component's folder, or "" for the package root
+    setup: str              # the component's setup command, "" when it has none or for the root
+    files: tuple[str, ...]
+
+
+def _runs(command: str) -> bool:
+    return command.strip() not in ("", "true")
+
+
+def suites(files: Iterable[str], components: Sequence[Component], root_test: str = "") -> tuple[list[Suite], list[str]]:
+    """Sort changed test `files` by the command that runs them: a component's `test` for the files in its folder,
+    the top-level `root_test` for the rest. Returns the suites (the root's first, then in declared order) and the
+    files no command runs: a component's whose `test` is `true`, or the rest when there is no top-level command."""
+    changed = touched(files, components)
+    found: list[Suite] = []
+    left: list[str] = []
+    if changed.outside and _runs(root_test):
+        found.append(Suite("test", root_test.strip(), "", "", tuple(changed.outside)))
+    else:
+        left += changed.outside
+    for component in components:
+        mine = changed.by_component.get(component.name)
+        if not mine:
+            continue
+        if _runs(component.commands["test"]):
+            setup = component.commands.get("setup", "")
+            found.append(Suite(f"{component.name}:test", component.commands["test"].strip(), component.path,
+                               setup.strip() if _runs(setup) else "", tuple(mine)))
+        else:
+            left += mine
+    return found, left

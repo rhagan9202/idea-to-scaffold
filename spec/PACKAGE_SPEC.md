@@ -211,8 +211,14 @@ first, then each selected component's `setup` in its folder (`web:setup`). The c
 branch's, as every setting the gate trusts is. A component whose folder isn't in the tree fails its check. The gate's
 JSON carries `components` (`declared`, `ran`, `reasons`, `everything`).
 
-Not per component yet: red on parent and the test-strength check still run the item's Verify, or the top-level
-`test`; a component's `acceptance` command isn't run.
+Red on parent follows the components too. With no Verify command on the item, a new or changed test inside a
+component runs on the code before the change with that component's `test`, in its folder, after its `setup`; a test
+outside every component runs with the top-level `test`. One failing run makes the branch red, as one failing test
+does. The result lists each run under `runs`, and a changed test no command runs under `not_run`. An item's Verify
+command, when it has one, still runs them all from the root.
+
+Not per component yet: the test-strength check still runs the item's Verify, or the top-level `test`; a component's
+`acceptance` command isn't run.
 
 A package without `components` is one program, checked with the top-level `commands`.
 

@@ -13,6 +13,7 @@ from .checks import (
     Check,
     run_check,
 )
+from .components import Suite, suites
 from .contract import (
     WorkError,
 )
@@ -44,14 +45,22 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
     tests = [c for c in inspection.changes if c.status != "D" and gate.is_test_path(pkg, c.path, globs)
              and not gate.covered(c.path, [policy.acceptance])
              and not gate.moved_as_is(pkg, inspection.merge_base, inspection.head, c)]
-    command = verify_command or policy.commands.get("test")
-    if not tests or not command or command.strip() == "true":
+    files = [c.path for c in tests]
+    if verify_command:  # the item's own command runs them all, from the root
+        runs = [Suite("verify", verify_command, "", "", tuple(files))] if verify_command.strip() != "true" else []
+        left: list[str] = []
+    else:  # each component's test command runs the tests in its folder, the top-level one the rest
+        runs, left = suites(files, policy.components, policy.commands.get("test") or "")
+    command = ", ".join(dict.fromkeys(run.command for run in runs))
+    if not tests or not runs:
         return {"ran": False, "reason": "no test changed" if not tests else "no Verify or test command",
-                "files": [c.path for c in tests]}
+                "files": files}
     top = cl.toplevel(pkg.root)
     prefix = gate.run_git(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     scratch = Path(tempfile.mkdtemp(prefix="its-parent-"))
     tree = scratch / "parent"
+    ran: list[tuple[Suite, dict]] = []
+    skipped: list[tuple[Suite, str]] = []
     try:
         gate.run_git(top, "worktree", "add", "--detach", "--quiet", str(tree), inspection.merge_base)
         for change in tests:
@@ -69,36 +78,58 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
         if setup and setup.strip() != "true":
             prepared = run_check(Check("setup", setup), here, policy.run, sandbox=box, network=True)
             if box is not None and box.refusal():
-                return {"ran": False, "reason": box.refusal(), "files": [c.path for c in tests], "command": command}
+                return {"ran": False, "reason": box.refusal(), "files": files, "command": command}
             if not prepared["passed"]:
-                return {"ran": False, "reason": "setup failed on the parent", "files": [c.path for c in tests],
-                        "command": command}
+                return {"ran": False, "reason": "setup failed on the parent", "files": files, "command": command}
         if box is not None and box.refusal():
-            return {"ran": False, "reason": box.refusal(), "files": [c.path for c in tests], "command": command}
-        result = run_check(Check("verify", command), here, policy.run, sandbox=box)
+            return {"ran": False, "reason": box.refusal(), "files": files, "command": command}
+        for run in runs:
+            where = here / run.folder if run.folder else here
+            if run.setup:
+                name = run.label.replace(":test", ":setup")
+                if not run_check(Check(name, run.setup), where, policy.run, sandbox=box, network=True)["passed"]:
+                    skipped.append((run, f"{name} failed on the parent"))
+                    continue
+            ran.append((run, run_check(Check("verify", run.command), where, policy.run, sandbox=box)))
     except gate.GateError as exc:
-        return {"ran": False, "reason": str(exc), "files": [c.path for c in tests]}
+        return {"ran": False, "reason": str(exc), "files": files}
     finally:
         gitx.run(top, "worktree", "remove", "--force", str(tree))
         shutil.rmtree(scratch, ignore_errors=True)
-    files = [c.path for c in tests]
-    if result["passed"]:
+    by_suite = [{"label": run.label, "command": run.command, "folder": run.folder, "files": list(run.files),
+                 "ran": True, "passed_on_parent": result["passed"], "exit_code": result["exit_code"]}
+                for run, result in ran]
+    by_suite += [{"label": run.label, "command": run.command, "folder": run.folder, "files": list(run.files),
+                  "ran": False, "reason": why} for run, why in skipped]
+    more: dict = {"runs": by_suite} if policy.components and not verify_command else {}
+    if left:
+        more["not_run"] = left
+    if not ran:
+        return {"ran": False, "reason": skipped[0][1], "files": files, "command": command, **more}
+    files = [f for run, _ in ran for f in run.files]
+    failing = [result for _, result in ran if not result["passed"]]
+    if not failing:
         inspection.add({
             "kind": "tests_pass_on_parent", "files": files, "command": command,
             "message": f"the branch's new or changed tests ({', '.join(files)}) also pass on the code before the "
                        f"change ({inspection.merge_base[:10]}), so they don't show {ident} works"})
-    summary = result.get("results") or {}
-    import_only = bool(not result["passed"] and summary.get("report") and not summary.get("failed")
-                       and summary.get("errors"))
+    errors = [_collection_errors(result) for result in failing]
+    import_only = bool(failing) and all(errors)
     if import_only:  # nothing failed: the tests couldn't be collected (an import of what the change adds)
         inspection.add({
-            "kind": "red_by_import_only", "files": files, "command": command, "errors": summary["errors"],
+            "kind": "red_by_import_only", "files": files, "command": command, "errors": sum(errors),
             "message": f"the branch's new or changed tests ({', '.join(files)}) fail on the code before the change "
-                       f"only because they can't be collected there ({summary['errors']} error(s), no failed test), "
+                       f"only because they can't be collected there ({sum(errors)} error(s), no failed test), "
                        "which shows the change adds what they import, not that they check what it does"})
-    return {"ran": True, "passed_on_parent": result["passed"], "command": command, "files": files,
-            "exit_code": result["exit_code"], "red": not result["passed"] and not import_only,
-            "import_only": import_only}
+    return {"ran": True, "passed_on_parent": not failing, "command": command, "files": files,
+            "exit_code": (failing or [ran[0][1]])[0]["exit_code"], "red": bool(failing) and not import_only,
+            "import_only": import_only, **more}
+
+
+def _collection_errors(result: dict) -> int:
+    """How many errors a failed test run had when no test failed (the tests couldn't be collected), else 0."""
+    summary = result.get("results") or {}
+    return int(summary.get("errors") or 0) if summary.get("report") and not summary.get("failed") else 0
 
 
 def changed_tests(pkg: Package, inspection: gate.Inspection) -> set[str]:
