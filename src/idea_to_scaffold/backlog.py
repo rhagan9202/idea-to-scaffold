@@ -11,6 +11,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from .components import parse_names
 from .contract import WorkError
 from .ids import (
     ID_RE,
@@ -105,6 +106,11 @@ class BacklogItem:
         return [p.strip().strip("`").strip() for p in split_outside_braces(value) if p.strip().strip("`").strip()]
 
     @property
+    def components(self) -> list[str]:
+        """The components the item belongs to, by name (`package.yaml`'s `components`); validate checks them."""
+        return parse_names(TRAILING_COMMENT_RE.sub("", self.get("Components")))
+
+    @property
     def placeholder(self) -> bool:
         return is_placeholder(self.id)
 
@@ -119,6 +125,7 @@ class BacklogItem:
             "done_when": self.done_when,
             "verify": self.verify,
             "touches": self.touches,
+            "components": self.components,
             "verified": self.get("Verified") or None,
             "placeholder": self.placeholder,
         }

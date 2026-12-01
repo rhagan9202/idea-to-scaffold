@@ -372,6 +372,9 @@ A package is **valid** when:
 - `package.yaml` parses and has the required keys; `project.slug` matches
   `^[a-z0-9]+(-[a-z0-9]+)*$`.
 - Every component under `components` is well formed (section 3).
+- When `package.yaml` declares components, every open item names at least one in its
+  `Components` field, and every name is a declared component. In a package that declares
+  none, no open item names any.
 - All required files exist and have front matter with `id`, `title`, `status`.
 - Every ID referenced anywhere is defined exactly once.
 - Every `F-` links to a `G-`; every `FR-` names an `F-`; every `T-` names at
@@ -471,6 +474,7 @@ list, so there is one place to look and one place to update.
 | Verify | expected for open items | one command in backticks that runs the item's tests, or `manual: ...`; `its done` runs it (without one, only the test and lint commands run) |
 | Touches | yes for open items (section 8) | comma-separated paths or globs relative to the repo root, tests and fixtures included: the item's scope. The gate refuses changes outside it, and items whose Touches overlap don't run at once |
 | Kind | no | `test-only` for an item that only adds tests for behaviour that already exists: red on parent is skipped for it (workflow spec section 17) |
+| Components | yes for open items when `package.yaml` declares components | the components the item belongs to, by name (`web, api`), separated by commas. `its validate` fails on an open item that names none and on a name `package.yaml` doesn't declare; `done` and `dropped` items are left as they are, and a `proposed` item need not name any yet |
 | Risk | no | `low`, `normal` (the default) or `high`: a `high` item lands only with an approving review of exactly what merges (workflow spec section 17); `its validate` warns on any other value |
 | Verified | written by `its done` and `its verify` | the date the checks passed, the integration-branch commit the work was built on, and a hash of its Touches files (`2026-11-27, base 1a2b3c4d5e, tree 0a1b2c3d4e5f`) |
 | Override | written by `its done` when a person waives the gate | the date, the waived finding kinds and the reason |
