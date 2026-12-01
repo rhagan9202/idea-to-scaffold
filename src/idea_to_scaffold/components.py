@@ -22,7 +22,9 @@ problem for each one that isn't. It never raises, whatever was written.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from typing import Protocol
 
 LANGUAGES = ("python", "typescript")
 COMMANDS = ("setup", "test", "lint", "typecheck", "acceptance")
@@ -206,3 +208,58 @@ def item_problems(named: list[str], status: str, components: Components) -> list
             f"has no Components: name the components it belongs to ({', '.join(known)})"]
     return [f"Components names {name}, which package.yaml doesn't declare (the components are {', '.join(known)})"
             for name in named if name not in known]
+
+
+# --- which components a change touches ---------------------------------------------------------------------------
+
+def component_of(path: str, components: Sequence[Component]) -> Component | None:
+    """The component whose folder holds `path` (a path from the package root, as git gives it), or None for a
+    path outside every component. Folders are compared without case, as components are when they are declared, so
+    `Apps/Web/x.ts` counts for `apps/web` on every system. A path with `..` in it is never guessed at."""
+    parts = tuple(part.casefold() for part in path.split("/") if part not in ("", "."))
+    if ".." in parts:
+        return None
+    for component in components:
+        folders = component.folders
+        if parts[:len(folders)] == folders:
+            return component
+    return None
+
+
+@dataclass(frozen=True)
+class Touched:
+    """Changed paths, sorted by the component they belong to."""
+    by_component: dict[str, list[str]]  # name -> its changed paths; only components with one, in declared order
+    outside: list[str]                  # the changed paths no component holds, in the order given
+
+    @property
+    def names(self) -> list[str]:
+        return list(self.by_component)
+
+
+def touched(paths: Iterable[str], components: Sequence[Component]) -> Touched:
+    """Sort changed `paths` into the components they touch. Each path counts once and is kept as it was given."""
+    groups: dict[str, list[str]] = {component.name: [] for component in components}
+    outside: list[str] = []
+    for path in dict.fromkeys(paths):
+        component = component_of(path, components)
+        (groups[component.name] if component is not None else outside).append(path)
+    return Touched({name: group for name, group in groups.items() if group}, outside)
+
+
+class _Change(Protocol):
+    @property
+    def path(self) -> str: ...
+    @property
+    def old_path(self) -> str | None: ...
+
+
+def changed_paths(changes: Iterable[_Change]) -> list[str]:
+    """Every path a list of changes names: where each file is now and, for one that moved, where it was. A file
+    moved out of a component changes that component too."""
+    paths: list[str] = []
+    for change in changes:
+        paths.append(change.path)
+        if change.old_path:
+            paths.append(change.old_path)
+    return paths

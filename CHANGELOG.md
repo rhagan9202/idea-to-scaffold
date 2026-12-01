@@ -24,6 +24,8 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 - A backlog item names the components it belongs to (`- **Components:** web, api`). When `package.yaml` declares
   components, `its validate` fails on an open item that names none and on a name that isn't declared. `its show`
   and the other JSON outputs of an item carry `components`.
+- Changed paths can be sorted into the components they touch (`components.touched`): the groundwork for a gate
+  that runs only those components' checks. No command uses it yet.
 
 ### Development
 
