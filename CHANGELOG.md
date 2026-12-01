@@ -30,7 +30,10 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   touches; none for a change to `docs/` or Markdown alone; all of them for any other file outside the components.
 - `its done`, `its land` and `its gate` run the checks of the components a branch touches, each in its component's
   folder (`web:test`, `api:lint`), after that component's `setup`. `its gate` says which components ran and why,
-  and its JSON carries `components`. Red on parent and the test-strength check aren't per component yet.
+  and its JSON carries `components`.
+- Red on parent runs a component's new or changed tests with that component's `test` command, in its folder, when
+  the item has no Verify command. Its result lists each run (`runs`) and any changed test no command runs
+  (`not_run`). The test-strength check isn't per component yet.
 
 ### Development
 
