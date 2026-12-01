@@ -11,6 +11,9 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 - `its upgrade` moves an install to the newest release tag with the installer it came from (`uv tool`, `pipx` or
   `pip`); `--check` only reports, `--to TAG` names the release, `--pre` counts pre-releases. The documented
   install is now one command, `uv tool install "git+https://github.com/rhagan9202/idea-to-scaffold@TAG"`.
+- The pin a new scaffold's CI installs `its` from (the commit a tag named, a release's tag, or a clean pushed
+  checkout's HEAD) is now its own module, `pin.py`, tested on its own and end to end. One fix on the way: an
+  install whose version isn't a release (`1.0.post1`, say) no longer pins a tag that doesn't exist.
 
 ### Development
 
