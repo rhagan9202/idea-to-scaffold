@@ -197,6 +197,13 @@ each problem by its place, `package.yaml: components.web.language 'node' must be
 A changed file belongs to the component whose folder holds it, compared without case; a file moved from one
 component to another changes both. A file outside every component (`README.md`, a root lockfile) belongs to none.
 
+A change runs the checks (`test`, `lint`, `typecheck`) of the components it touches, each in its own folder, and
+of no other. Two kinds of file outside every component decide differently:
+
+- documentation, which is anything in the top-level `docs/` folder and any Markdown file (`*.md`), runs no
+  component's checks;
+- any other file (a root lockfile, a workspace file, CI) can break any component, so it runs them all.
+
 A package without `components` is one program, checked with the top-level `commands`.
 
 `node --test` takes files or globs, never a folder: `node --test tests/acceptance/`
