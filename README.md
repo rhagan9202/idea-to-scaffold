@@ -16,8 +16,15 @@ once.
 ## Install
 
 ```bash
-pip install "git+https://github.com/rhagan9202/idea-to-scaffold@v0.9.0b1"   # Python 3.10+
+uv tool install "git+https://github.com/rhagan9202/idea-to-scaffold@v0.9.0b1"   # Python 3.10+
 its --version
+```
+
+`pipx install` and `pip install` take the same `git+https://...@TAG` argument. To move to the newest release later:
+
+```bash
+its upgrade            # runs the installer you used (uv tool, pipx or pip) on the newest release tag
+its upgrade --check    # only says what it would install
 ```
 
 Or run it without installing: `uvx --from "git+https://github.com/rhagan9202/idea-to-scaffold@v0.9.0b1" its ...`.

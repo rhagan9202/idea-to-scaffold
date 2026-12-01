@@ -12,7 +12,7 @@ from argparse import Namespace
 from pathlib import Path
 
 from ..contract import WorkError
-from ..service import NOTES, REFUSALS, Outcome, failure_report
+from ..service import NOTES, REFUSALS, Outcome, command_text, failure_report
 
 # --- the envelope ---------------------------------------------------------------------------------------------------
 
@@ -882,6 +882,23 @@ def gate_audit(out: Outcome, args: Namespace) -> None:
         checks = "".join(f"\n    {kind}: enforce" for kind in p["warned_kinds"])
         print(f"to refuse the warned ones, set this in package.yaml on the integration branch:\n  gate:\n  "
               f"  checks:{checks.replace(chr(10), chr(10) + '  ')}")
+
+
+def upgrade(out: Outcome, args: Namespace) -> None:
+    p = out.payload
+    command = command_text(p["command"]) if p["command"] else None
+    if p["up_to_date"]:
+        print(f"its {p['current']} is up to date (the newest release is {p['latest']})")
+    elif p["upgraded"]:
+        print(f"upgraded its {p['current']} to {p['target']} ({command})")
+    elif p["manual"]:
+        print(f"its {p['current']} can move to {p['target']}, but can't replace itself while it runs here. Run:\n"
+              f"  {command}")
+    elif command is None:
+        print(f"its {p['current']} can move to {p['target']}; this is an editable install (a checkout), so update "
+              f"it with git:\n  git fetch --tags && git checkout {p['target']}")
+    else:
+        print(f"its {p['current']} can move to {p['target']}: run `its upgrade`, or\n  {command}")
 
 
 def hooks(out: Outcome, args: Namespace) -> None:

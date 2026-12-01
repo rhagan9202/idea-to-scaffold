@@ -6,6 +6,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 
 ## Unreleased
 
+### Install and upgrade
+
+- `its upgrade` moves an install to the newest release tag with the installer it came from (`uv tool`, `pipx` or
+  `pip`); `--check` only reports, `--to TAG` names the release, `--pre` counts pre-releases. The documented
+  install is now one command, `uv tool install "git+https://github.com/rhagan9202/idea-to-scaffold@TAG"`.
+
 ### Development
 
 - A testing standard for every change to `its` ([testing](docs/testing.md)): unit and integration test layers

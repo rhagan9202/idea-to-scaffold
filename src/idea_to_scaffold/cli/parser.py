@@ -20,7 +20,7 @@ GROUPS = {  # group: (what it is for, its commands in the order `its --help` lis
     "work": ("pick up an item and finish it", "next start done block backlog"),
     "lead": ("run the work from the integration branch",
              "status claims brief adopt review gate protect land heldout release waive unblock drop set-status"),
-    "maintain": ("keep finished work honest", "drift verify stats gate-audit hooks"),
+    "maintain": ("keep finished work honest", "drift verify stats gate-audit hooks upgrade"),
 }
 HIDDEN = ("hook",)  # run by the files `its hooks` writes, not by people
 
@@ -415,6 +415,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("dir", nargs="?", default=".", help=dir_help)
     s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_stats)
+
+    s = add("upgrade", "move this install of its to the newest release")
+    s.add_argument("--check", action="store_true", help="say what would be installed, and how, without doing it")
+    s.add_argument("--to", metavar="TAG", help="the release to move to, an older one included (default: the newest)")
+    s.add_argument("--pre", action="store_true",
+                   help="count pre-releases too (an install of a pre-release always does)")
+    s.add_argument("--json", action="store_true", help=json_help)
+    s.set_defaults(func=commands.cmd_upgrade)
 
     s = add("gate-audit", "feed the done gate known cheats and report which it catches")
     s.add_argument("id", nargs="?", help="the item to audit as (default: the first item with Touches)")

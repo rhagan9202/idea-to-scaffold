@@ -290,6 +290,11 @@ def cmd_stats(args: Namespace) -> int:
     return _run(args, lambda: service.stats(args.dir), render.stats)
 
 
+def cmd_upgrade(args: Namespace) -> int:
+    return _run(args, lambda: service.upgrade(__version__, check=args.check, to=args.to, pre=args.pre),
+                render.upgrade)
+
+
 def cmd_gate_audit(args: Namespace) -> int:
     _folder_for_id(args)  # `its gate-audit <dir>`
     return _run(args, lambda: service.gate_audit(args.dir, args.id, run=not args.no_run, allow_warn=args.allow_warn),

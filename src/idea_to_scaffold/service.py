@@ -73,6 +73,8 @@ from .status import status_payload
 from .tips import claims_payload
 from .tips import release as release_claim
 from .trace import trace as trace_of
+from .upgrade import command_text  # noqa: F401 - the CLI prints the install command with it
+from .upgrade import upgrade as upgrade_its
 from .validate import validate as validate_package
 from .view import (
     backlog_payload,
@@ -628,6 +630,11 @@ def stats(where: str | Path) -> Outcome:
     pkg = package(where)
     reverted = reverted_items(pkg, base_ref(pkg)) if cl.in_git(pkg.root) else set()
     return Outcome({"schema": SCHEMA, "ok": True, **ledger_stats(pkg, reverted)})
+
+
+def upgrade(current: str, check: bool, to: str | None, pre: bool) -> Outcome:
+    """Move this install of `its` to the newest release, or to `to` (`check`: only say what would happen)."""
+    return Outcome(upgrade_its(current, check=check, to=to, pre=pre))
 
 
 @_service
