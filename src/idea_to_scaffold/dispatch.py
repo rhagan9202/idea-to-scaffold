@@ -25,6 +25,7 @@ from . import claims as cl
 from . import gate, gitx, heldout, ledger
 from .backlog import find_item
 from .checks import checks_for
+from .components import component_checks, named
 from .contract import SCHEMA, WorkError
 from .locking import holding_lock
 from .package import Package
@@ -203,7 +204,9 @@ def brief(pkg: Package, ident: str, *, retry: bool = False, github: bool = False
     ref = v.base
     policy = gate.Policy.of((gate.manifest_at(pkg, ref) if ref else pkg.manifest) or {}, ref or "working tree")
     again = _retry(pkg, ident, policy) if retry else None
-    checks = [{"name": c.name, "command": c.command} for c in checks_for(pkg, item, item.verify_command, policy.commands)]
+    mine = component_checks(named(item.components, policy.components))  # of the components the item names
+    checks = [{"name": c.name, "command": c.command, **({"folder": c.folder} if c.folder else {})}
+              for c in checks_for(pkg, item, item.verify_command, policy.commands, components=mine)]
     held = held_out_where(pkg, ident, policy, ref)
     if "folder" in held and policy.acceptance_source == "store":
         folder = f"{_prefix(pkg)}{policy.acceptance}{ident}/"
@@ -220,7 +223,7 @@ def brief(pkg: Package, ident: str, *, retry: bool = False, github: bool = False
                          "cloud agent, keep the store in a repository it can't read: gate.acceptance_remote in "
                          "package.yaml (and ITS_HELD_OUT_REPO in CI)"})
     review_needed = needs_review(gate.Inspection(base=ref, head=None, policy=policy, planned=item))
-    rules = _rules(item, policy, checks, held, review_needed)
+    rules = _rules(item, policy, checks, held, review_needed, bool(policy.components))
     if again:
         text = _retry_text(ident, item, again, rules)
     else:
@@ -274,7 +277,8 @@ def _retry(pkg: Package, ident: str, policy: gate.Policy) -> dict:
             "errors": [e for e in last.get("errors") or [] if acceptance.strip("/") not in e]}
 
 
-def _rules(item, policy: gate.Policy, checks: list[dict], held: list[str], review: bool) -> list[str]:
+def _rules(item, policy: gate.Policy, checks: list[dict], held: list[str], review: bool,
+           components: bool) -> list[str]:
     touches = ", ".join(f"`{t}`" for t in item.touches)
     rules = [f"Change only the files the item touches, tests included: {touches}. A change anywhere else is "
              "refused." if touches else
@@ -291,9 +295,12 @@ def _rules(item, policy: gate.Policy, checks: list[dict], held: list[str], revie
                      (": the gate refuses it." if policy.mode("dependency_added") == "enforce" else
                       ": the gate flags it for the lead."))
     if checks:
-        rules.append("The gate runs these commands: " + "; ".join(f"{c['name']} `{c['command']}`" for c in checks)
-                     + ". They are evidence that the requirements are met, not the goal: a pass that comes from "
-                     "anything but code that does what the requirements ask doesn't count.")
+        shown = "; ".join(f"{c['name']} `{c['command']}`" + (f" (run in `{c['folder']}/`)" if c.get("folder") else "")
+                          for c in checks)
+        more = (" A change in another component runs that component's checks as well, and a change outside every "
+                "component runs them all.") if components else ""
+        rules.append(f"The gate runs these commands: {shown}.{more} They are evidence that the requirements are "
+                     "met, not the goal: a pass that comes from anything but code that does what the requirements ask doesn't count.")
     if "folder" in held:
         folder = policy.acceptance.rstrip("/")
         rules.append(f"Held-out acceptance tests for this item are in `{folder}/{item.id}/` in your checkout. They "

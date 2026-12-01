@@ -330,6 +330,15 @@ class ComponentCheck:
         return f"{self.component}:{self.name}"
 
 
+def named(names: Iterable[str], components: Sequence[Component]) -> Selection:
+    """The components an item names, in declared order: what its brief can say will run before a file has changed.
+    A name that isn't declared is left out (`item_problems` reports it)."""
+    wanted = set(names)
+    chosen = [component for component in components if component.name in wanted]
+    return Selection(chosen, {component.name: "the item names it" for component in chosen}, None,
+                     tuple(component.name for component in components))
+
+
 def component_checks(selection: Selection, *names: str) -> list[ComponentCheck]:
     """The commands to run for a selection, component by component: `names` in the order given (test, lint and
     typecheck when none is), leaving out a command a component doesn't set or sets to `true`."""

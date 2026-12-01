@@ -29,6 +29,9 @@ item whose dependencies are `done` is next.
   `its land` and the PR gate refuse a branch that changes anything else, and items whose Touches overlap
   don't run at the same time. Every open item needs one; a new scaffold enforces it
   (`gate.checks.no_touches`). Planning docs are the lead's: an item's branch doesn't change them.
+- `Components` is only for a package that declares `components` in `package.yaml`: the names of the ones the
+  item changes, separated by commas. Every open item needs it then; `its validate` refuses one without it, or
+  one that names a component the package doesn't declare.
 - Update the item's status in the same commit as the work. On a claim branch (`its/<ID>-...`) the branch
   itself marks the item as taken, so only `done` (or `blocked`) is committed.
 

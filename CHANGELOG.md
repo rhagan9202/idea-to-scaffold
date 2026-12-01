@@ -36,6 +36,11 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   (`not_run`).
 - The test-strength check tries each change to a component's code against that component's `test` command, in its
   folder, when the item has no Verify command. Code no command tests isn't tried and is named in `not_run`.
+- The planning prompts ask, at the architecture stage, whether the repository is one program or several, write
+  `components` into `package.yaml`, and give every backlog item a `Components` line, so a plan with components
+  passes `its import`. The backlog templates state the rule.
+- `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
+  change elsewhere runs more.
 
 ### Development
 
