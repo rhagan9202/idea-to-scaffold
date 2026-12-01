@@ -161,7 +161,8 @@ def test_a_setup_that_fails_while_rechecking_main_isnt_main_failing(repo: Path, 
     held_out(repo, {"test_shared_held_out.py": "def test_shared():\n    assert False\n"})
     manifest = repo / "docs/planning/package.yaml"
     setup = py("import pathlib, sys; sys.exit(0 if 'def f' in pathlib.Path('src/streak/store.py').read_text() else 1)")
-    text = re.sub(r"(?m)^  setup: .*$", f"  setup: {json.dumps(setup)}", manifest.read_text(), count=1)
+    # a function, so re.sub leaves the backslashes of a Windows path (JSON-escaped) as they are
+    text = re.sub(r"(?m)^  setup: .*$", lambda _: f"  setup: {json.dumps(setup)}", manifest.read_text(), count=1)
     manifest.write_text(text)
     commit(repo, "a setup that only the branch's code passes")
     land_ready(repo, "T-2.1", "src/streak/store.py", capsys)
