@@ -194,6 +194,9 @@ them), so a file belongs to at most one component. Unlike the rest of the manife
 component is an error: a misspelt `commands` would otherwise leave a component unchecked. `its validate` reports
 each problem by its place, `package.yaml: components.web.language 'node' must be python or typescript`.
 
+A changed file belongs to the component whose folder holds it, compared without case; a file moved from one
+component to another changes both. A file outside every component (`README.md`, a root lockfile) belongs to none.
+
 A package without `components` is one program, checked with the top-level `commands`.
 
 `node --test` takes files or globs, never a folder: `node --test tests/acceptance/`
