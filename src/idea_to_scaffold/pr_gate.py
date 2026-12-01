@@ -341,6 +341,8 @@ def _run(pkg: Package, ident: str, inspection: gate.Inspection, base: str, head:
            "strength": outcome.get("strength"), "merge": merge}
     if outcome.get("held_out_failed"):
         out["held_out_failed"] = outcome["held_out_failed"]
+    if outcome.get("components"):
+        out["components"] = outcome["components"]
     return out
 
 

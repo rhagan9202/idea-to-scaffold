@@ -603,6 +603,8 @@ def gate(out: Outcome, args: Namespace) -> None:
     print(f"  {p['message']}")
     for finding in p["findings"]:
         print(f"  {finding['kind']}: {finding['message']}")
+    if p.get("components"):
+        print(f"  {_components(p['components'])}")
     for check in p["checks"]:
         print(f"  {'ok' if check['passed'] else 'failed'}: {check['name']}: {check['command']}")
         if not check["passed"] and check.get("output"):
@@ -618,6 +620,19 @@ def gate(out: Outcome, args: Namespace) -> None:
     elif p["id"] and any(c["name"] in ("test", "acceptance") for c in p["checks"]):
         print("  no held-out tests ran: neither the acceptance folder nor the held-out store here (refs/its/held-out, "
               "which CI fetches before its gate) has any for the items done on the merge")
+
+
+def _components(chosen: dict) -> str:
+    """One line on which components' checks the gate ran, and why."""
+    ran, declared = chosen["ran"], chosen["declared"]
+    if not ran:
+        return f"components: none of {', '.join(declared)} ran its checks (the change touches none of them)"
+    if chosen["everything"]:
+        return (f"components: {', '.join(ran)} ran their checks, every one, because {chosen['everything']} is outside "
+                "every component")
+    left = [name for name in declared if name not in ran]
+    return (f"components: {', '.join(ran)} ran {'its' if len(ran) == 1 else 'their'} checks"
+            + (f"; {', '.join(left)} untouched" if left else ""))
 
 
 def _strength(result: dict) -> str:

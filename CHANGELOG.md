@@ -28,7 +28,9 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   that runs only those components' checks. No command uses it yet.
 - The rule for which components' checks a change runs (`components.select`, `component_checks`): the ones it
   touches; none for a change to `docs/` or Markdown alone; all of them for any other file outside the components.
-  The gate applies it in the next change.
+- `its done`, `its land` and `its gate` run the checks of the components a branch touches, each in its component's
+  folder (`web:test`, `api:lint`), after that component's `setup`. `its gate` says which components ran and why,
+  and its JSON carries `components`. Red on parent and the test-strength check aren't per component yet.
 
 ### Development
 

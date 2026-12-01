@@ -56,17 +56,33 @@ class CheckRunner:
             black_box: Path | None = None, oracle: str | None = None, hide: list[Path] | tuple[Path, ...] = ()) -> dict:
         """`hide`: more folders the check mustn't see, in the sandbox; `box` is hidden from every check but the one
         it is the black-box folder of."""
-        return run_check(check, self.here, settings, ignore=list(ignore), black_box=black_box, oracle=oracle,
+        where = self.folder_of(check)
+        if where is None:
+            return no_folder(check)
+        return run_check(check, where, settings, ignore=list(ignore), black_box=black_box, oracle=oracle,
                          sandbox=self.sandbox, hide=[*hide, *self.hidden(black_box)])
+
+    def folder_of(self, check: Check) -> Path | None:
+        """Where `check` runs: the package folder, or its component's folder inside it (None when the tree has no
+        such folder)."""
+        if not check.folder:
+            return self.here
+        where = self.here / check.folder
+        return where if where.is_dir() else None
 
     def hidden(self, black_box: Path | None = None) -> list[Path]:
         """What a check other than the held-out one mustn't see beyond the sandbox's own list: `box`."""
         return [self.box] if self.box is not None and black_box is None else []
 
-    def setup(self, command: str, settings: Settings | None = None, hide: list[Path] | tuple[Path, ...] = ()) -> dict:
-        """Setup has the network, to install dependencies, even in a sandbox without it."""
-        return run_check(Check("setup", command), self.here, settings, sandbox=self.sandbox,
-                         hide=[*hide, *self.hidden()], network=True)
+    def setup(self, command: str, settings: Settings | None = None, hide: list[Path] | tuple[Path, ...] = (), *,
+              name: str = "setup", folder: str = "") -> dict:
+        """Setup has the network, to install dependencies, even in a sandbox without it. A component's setup
+        (`name` is `web:setup`) runs in its `folder`."""
+        check = Check(name, command, folder)
+        where = self.folder_of(check)
+        if where is None:
+            return no_folder(check)
+        return run_check(check, where, settings, sandbox=self.sandbox, hide=[*hide, *self.hidden()], network=True)
 
     def lock(self) -> None:
         """Make the tree's code read-only for the next check."""
@@ -82,6 +98,13 @@ class CheckRunner:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+def no_folder(check: Check) -> dict:
+    """The result of a check whose component's folder isn't in the tree: it fails, and says which folder."""
+    return {"name": check.name, "command": check.command, "exit_code": 127, "passed": False,
+            "output": f"[its] {check.name} runs in {check.folder}/, which isn't a folder in the tree being checked "
+                      "(package.yaml's components name it)"}
 
 
 class InPlace(CheckRunner):

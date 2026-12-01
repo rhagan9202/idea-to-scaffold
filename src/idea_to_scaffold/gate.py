@@ -47,6 +47,7 @@ from . import claims as cl
 from . import deps, gitx, heldout, tamper
 from .backlog import BACKLOG, BRANCH_FIELDS, BacklogItem, check_proposal, parse_backlog
 from .checks import Settings
+from .components import Component, parse_components
 from .ids import FIELD_RE, META_FILES
 from .package import Package
 from .sandbox import parse as parse_sandbox
@@ -149,6 +150,7 @@ class Policy:
     check_tree: str = "scratch"  # gate.check_tree: worktree runs land's and gate's checks in the worktree (judge.py)
     sandbox: str = "auto"  # gate.sandbox: auto, require or off: the sandbox the scratch tree's checks run in
     sandbox_network: bool = False  # gate.sandbox_network: true lets sandboxed checks reach the network
+    components: list[Component] = field(default_factory=list)  # package.yaml's well-formed components
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -180,7 +182,9 @@ class Policy:
                    max_candidates=_count(gate.get("max_candidates")) or 3,
                    check_tree="worktree" if gate.get("check_tree") == "worktree" else "scratch",
                    sandbox=parse_sandbox(gate.get("sandbox")),
-                   sandbox_network=gate.get("sandbox_network") is True)
+                   sandbox_network=gate.get("sandbox_network") is True,
+                   components=parse_components(manifest.get("components") if isinstance(manifest, dict)
+                                               else None).items)
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")

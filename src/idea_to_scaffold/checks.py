@@ -39,10 +39,12 @@ import signal
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from .backlog import BacklogItem
+from .components import ComponentCheck
 from .package import Package
 from .sandbox import COMMAND_VAR, Sandbox, ids, prefix
 from .stacks import PYTEST, RUNNERS, Runner, ended_early, runner_for
@@ -87,6 +89,7 @@ RUNNER_NAMES = {r.name: r for r in RUNNERS}
 class Check:
     name: str
     command: str
+    folder: str = ""  # where it runs, from the package root: a component's folder, or "" for the root itself
 
 
 @dataclass(frozen=True)
@@ -106,19 +109,23 @@ class Settings:
 
 
 def checks_for(pkg: Package, item: BacklogItem, verify: str | None | bool = True,
-               commands: dict[str, str] | None = None, *, acceptance: bool = False) -> list[Check]:
-    """The item's Verify command, then the package's test and lint commands, without repeats. `verify` replaces the
-    item's own Verify command and `commands` the package's (both the integration branch's, from `gate.inspect`).
-    `acceptance` adds `commands.acceptance`, the held-out tests, which only `its land` runs."""
+               commands: dict[str, str] | None = None, *, acceptance: bool = False,
+               components: Sequence[ComponentCheck] = ()) -> list[Check]:
+    """The item's Verify command, then the package's test and lint commands, then the checks of the components the
+    change runs (`components`, each in its component's folder), without repeats in one folder. `verify` replaces
+    the item's own Verify command and `commands` the package's (both the integration branch's, from
+    `gate.inspect`). `acceptance` adds `commands.acceptance`, the held-out tests, which only `its land` runs."""
     out: list[Check] = []
     command = item.verify_command if verify is True else verify
     commands = pkg.commands if commands is None else commands
-    candidates = [("verify", command or "")]
-    candidates += [(name, commands.get(name, "")) for name in ("test", "lint") + (("acceptance",) if acceptance else ())]
-    for name, command in candidates:
+    candidates = [("verify", command or "", "")]
+    candidates += [(name, commands.get(name, ""), "")
+                   for name in ("test", "lint") + (("acceptance",) if acceptance else ())]
+    candidates += [(check.label, check.command, check.path) for check in components]
+    for name, command, folder in candidates:
         command = command.strip()
-        if command and command != "true" and all(c.command != command for c in out):
-            out.append(Check(name, command))
+        if command and command != "true" and all((c.command, c.folder) != (command, folder) for c in out):
+            out.append(Check(name, command, folder))
     return out
 
 

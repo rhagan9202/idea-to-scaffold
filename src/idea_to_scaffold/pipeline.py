@@ -26,13 +26,14 @@ import contextlib
 import re
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 from . import claims as cl
 from . import gate, gitx, heldout, judge, mutation, tamper
 from .backlog import BacklogItem
 from .checks import RESULT_KINDS, Check, checks_for, result_findings
+from .components import ComponentCheck, component_checks, selection_for
 from .gating import changed_tests, red_on_parent
 from .ids import META_FILES
 from .linker import link_package
@@ -103,9 +104,13 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
     policy = inspection.policy
     prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     folder = prefix + policy.acceptance
-    plan = checks_for(pkg, item, inspection.verify_command, policy.commands, acceptance=acceptance)
+    chosen = selection_for(inspection.changes, policy.components)
+    plan = checks_for(pkg, item, inspection.verify_command, policy.commands, acceptance=acceptance,
+                      components=component_checks(chosen))
+    setups = component_checks(chosen, "setup")
     if only is not None:
         plan = [c for c in plan if c.name in only]
+        setups = []  # the one stage that names its checks runs the held-out tests, which no component has yet
     held = None
     if tree is not None:
         try:
@@ -127,7 +132,9 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
     with runner:
         outcome = _judge(pkg, ident, inspection, plan, runner, tree=tree, folder=folder, held=held,
                          acceptance=acceptance, done=done, ignore=ignore, keep_going=keep_going, red=red,
-                         strength=strength, on_check=on_check, box=box)
+                         strength=strength, on_check=on_check, box=box, setups=setups)
+        if policy.components:
+            outcome["components"] = chosen.to_dict()
         if then is not None and outcome["passed"]:
             outcome["then"] = then(runner)
         return outcome
@@ -136,7 +143,8 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
 def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Check], runner: judge.CheckRunner, *,
            tree: Path | None, folder: str, held: dict | None, acceptance: bool, done: set[str] | None,
            ignore: list[str] | tuple[str, ...], keep_going: bool, red: bool, strength: bool,
-           on_check: Callable[[Check], None] | None, box: Path | None) -> dict:
+           on_check: Callable[[Check], None] | None, box: Path | None,
+           setups: Sequence[ComponentCheck] = ()) -> dict:
     """Steps 2 to 5 in the runner's tree: setup, the checks, the reports, red on parent and the strength check.
     `tree` is the worktree the held-out tests were set up in (the black-box folder is filled again from it)."""
     policy = inspection.policy
@@ -146,6 +154,11 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
             prepared = runner.setup(setup, policy.run)
             if not prepared["passed"]:
                 return verdict("check_failed", f"setup ({setup}) failed", checks=[prepared], held_out=held)
+        for each in setups if plan else ():  # then each component the change runs, in its own folder
+            prepared = runner.setup(each.command, policy.run, name=each.label, folder=each.path)
+            if not prepared["passed"]:
+                return verdict("check_failed", f"{each.label} ({each.command}) failed", checks=[prepared],
+                               held_out=held)
     checks: list[dict] = []
     before = tree_state(runner.top) if tree is not None else None
     for check in plan:
