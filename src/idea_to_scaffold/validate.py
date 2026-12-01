@@ -88,6 +88,7 @@ def _check_manifest(pkg: Package, r: Report) -> None:
         value = pkg.get(key)
         if value is not None and not isinstance(value, dict):
             r.errors.append(f"package.yaml: {key} must be a mapping (key: value lines), not {type(value).__name__}")
+    r.errors.extend(f"package.yaml: {problem}" for problem in pkg.components.problems)
 
 
 def _check_links(pkg: Package, rel: str, body: str, r: Report, slug_cache: dict) -> None:

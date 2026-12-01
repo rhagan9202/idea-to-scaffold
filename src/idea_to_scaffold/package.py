@@ -10,6 +10,8 @@ from typing import Any
 
 import yaml
 
+from .components import Components, parse_components
+
 SUPPORTED_MAJOR = 0
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 FRONT_MATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
@@ -277,6 +279,12 @@ class Package:
         if not isinstance(cmds, dict):  # validate reports it
             return {}
         return {str(k): str(v) for k, v in cmds.items() if v}
+
+    @property
+    def components(self) -> Components:
+        """The components package.yaml declares (none for a package that is one program), with what is wrong with
+        any that aren't well formed: validate reports those."""
+        return parse_components(self.get("components"))
 
     # --- files ------------------------------------------------------------
     def _md(self, base: Path) -> list[Path]:
