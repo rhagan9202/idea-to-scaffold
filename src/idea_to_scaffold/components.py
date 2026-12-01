@@ -263,3 +263,69 @@ def changed_paths(changes: Iterable[_Change]) -> list[str]:
         if change.old_path:
             paths.append(change.old_path)
     return paths
+
+
+# --- which components' checks a change runs ----------------------------------------------------------------------
+
+DOC_FOLDER = "docs"
+DOC_SUFFIX = ".md"
+CHECKS = ("test", "lint", "typecheck")  # what the gate runs for a component; setup and acceptance are asked for
+
+
+def is_doc(path: str) -> bool:
+    """Whether `path` is documentation: anything in the top-level `docs` folder, or a Markdown file anywhere.
+    A change to documentation outside the components runs no component's checks."""
+    parts = [part.casefold() for part in path.split("/") if part not in ("", ".")]
+    if not parts or ".." in parts:
+        return False
+    return parts[0] == DOC_FOLDER or parts[-1].endswith(DOC_SUFFIX)
+
+
+@dataclass(frozen=True)
+class Selection:
+    """The components whose checks a change runs."""
+    components: list[Component]  # in declared order
+    reasons: dict[str, str]      # name -> why it runs, for the report
+    everything: str | None       # the changed file outside the components that made every one run, if one did
+
+    @property
+    def names(self) -> list[str]:
+        return [component.name for component in self.components]
+
+
+def select(changed: Touched, components: Sequence[Component]) -> Selection:
+    """Which components' checks run for a change: the ones it touches, and no others. But a changed file outside
+    every component that isn't documentation (a root lockfile, a workspace file, CI) can break any of them, so it
+    runs them all."""
+    if not components:
+        return Selection([], {}, None)
+    shared = next((path for path in changed.outside if not is_doc(path)), None)
+    if shared is not None:
+        return Selection(list(components), {c.name: f"{shared} is outside every component" for c in components},
+                         shared)
+    chosen = [c for c in components if c.name in changed.by_component]
+    reasons = {}
+    for component in chosen:
+        first, *rest = changed.by_component[component.name]
+        reasons[component.name] = f"{first} and {len(rest)} more changed" if rest else f"{first} changed"
+    return Selection(chosen, reasons, None)
+
+
+@dataclass(frozen=True)
+class ComponentCheck:
+    component: str
+    path: str     # the component's folder: where the command runs
+    name: str     # one of COMMANDS
+    command: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.component}:{self.name}"
+
+
+def component_checks(selection: Selection, *names: str) -> list[ComponentCheck]:
+    """The commands to run for a selection, component by component: `names` in the order given (test, lint and
+    typecheck when none is), leaving out a command a component doesn't set or sets to `true`."""
+    return [ComponentCheck(component.name, component.path, name, component.commands[name])
+            for component in selection.components for name in (names or CHECKS)
+            if component.commands.get(name, "").strip() not in ("", "true")]

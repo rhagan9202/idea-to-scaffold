@@ -26,6 +26,9 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   and the other JSON outputs of an item carry `components`.
 - Changed paths can be sorted into the components they touch (`components.touched`): the groundwork for a gate
   that runs only those components' checks. No command uses it yet.
+- The rule for which components' checks a change runs (`components.select`, `component_checks`): the ones it
+  touches; none for a change to `docs/` or Markdown alone; all of them for any other file outside the components.
+  The gate applies it in the next change.
 
 ### Development
 
