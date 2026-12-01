@@ -15,6 +15,13 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   checkout's HEAD) is now its own module, `pin.py`, tested on its own and end to end. One fix on the way: an
   install whose version isn't a release (`1.0.post1`, say) no longer pins a tag that doesn't exist.
 
+### Components
+
+- `package.yaml` can declare `components`: the parts of a repository that are built and checked on their own, each
+  with a folder, a language (`python` or `typescript`) and its own commands (`setup`, `test`, `lint`, `typecheck`,
+  `acceptance`). `its validate` fails on one that isn't well formed, and on two that share a folder
+  ([package spec, section 3](spec/PACKAGE_SPEC.md)). Nothing else reads them yet.
+
 ### Development
 
 - A testing standard for every change to `its` ([testing](docs/testing.md)): unit and integration test layers

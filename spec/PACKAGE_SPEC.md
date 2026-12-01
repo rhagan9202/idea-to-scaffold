@@ -124,6 +124,21 @@ artifacts:                         # status of each planning file
   planning/06-project-plan.md: draft
   planning/07-backlog.md: draft
 
+components:                        # optional; the parts of a repository built and checked on their own (below)
+  web:                             # the name: lowercase letters, digits and hyphens, starting with a letter
+    path: "apps/web"               # its folder, from the repository root
+    language: "typescript"         # python or typescript
+    commands:                      # its own commands; test is required
+      setup: "pnpm install --frozen-lockfile"
+      test: "pnpm test"
+      lint: "pnpm lint"
+      typecheck: "pnpm tsc --noEmit"
+      acceptance: "pnpm playwright test"
+  api:
+    path: "apps/api"
+    language: "python"
+    commands: {test: "uv run pytest", lint: "uv run ruff check ."}
+
 first_task: "T-1.1"                # optional; HANDOFF.md names it, otherwise it tells agents to run `its next`
 integration_branch: "main"         # optional; where readiness is read from in parallel work (workflow spec section 17)
 test_paths: ["tests/**"]           # optional; globs for test files the done gate protects (workflow spec section 17)
@@ -161,6 +176,25 @@ The commands each skeleton works with, as `its new --stack` writes them (`stacks
 | ----- | ----- | ---- | ---- | ---------- |
 | `python` | `uv sync` | `uv run pytest` (the skeleton's `addopts` leaves the held-out folder out) | `uv run ruff check .` | `uv run pytest tests/acceptance` |
 | `node` | `npm install` | `npm test` (the skeleton's only script; it leaves the held-out folder out) | `true` (no linter yet: the item that adds one sets `npm run lint`) | `node --test "tests/acceptance/**/*.test.js"` |
+
+### Components
+
+A repository that holds more than one program (a web front end and an API) declares each one under `components`.
+A component is a name, a folder, a language and its own commands:
+
+- **name**: lowercase letters, digits and hyphens, starting with a letter (`web`, `api`, `admin-ui`).
+- **path**: its folder, relative to the repository root, with `/` between folders. It can't be the root itself,
+  leave the repository (`..`), sit in `.git`, or be a pattern. `./apps/web/` is read as `apps/web`.
+- **language**: `python` or `typescript`.
+- **commands**: any of `setup`, `test`, `lint`, `typecheck` and `acceptance`. `test` is required; an empty command
+  is one that isn't set. No other command name is accepted.
+
+No two components share a folder and none sits inside another (compared without case, as Windows and macOS compare
+them), so a file belongs to at most one component. Unlike the rest of the manifest, an unknown key inside a
+component is an error: a misspelt `commands` would otherwise leave a component unchecked. `its validate` reports
+each problem by its place, `package.yaml: components.web.language 'node' must be python or typescript`.
+
+A package without `components` is one program, checked with the top-level `commands`.
 
 `node --test` takes files or globs, never a folder: `node --test tests/acceptance/`
 fails whatever the folder holds. Quote a glob, so node expands it and not the
@@ -337,6 +371,7 @@ A package is **valid** when:
 
 - `package.yaml` parses and has the required keys; `project.slug` matches
   `^[a-z0-9]+(-[a-z0-9]+)*$`.
+- Every component under `components` is well formed (section 3).
 - All required files exist and have front matter with `id`, `title`, `status`.
 - Every ID referenced anywhere is defined exactly once.
 - Every `F-` links to a `G-`; every `FR-` names an `F-`; every `T-` names at

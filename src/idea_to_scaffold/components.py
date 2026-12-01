@@ -1,0 +1,172 @@
+"""Components: the parts of a repository that are built and checked on their own.
+
+`package.yaml` can declare them, for a repository that holds more than one program (a web front end and an API):
+
+    components:
+      web:
+        path: apps/web
+        language: typescript
+        commands: {setup: "pnpm install --frozen-lockfile", test: "pnpm test", lint: "pnpm lint"}
+      api:
+        path: apps/api
+        language: python
+        commands: {test: "uv run pytest"}
+
+A component is a name, a folder inside the repository, a language and its own commands. No two components share a
+folder, and none sits inside another, so every file belongs to at most one. A package without `components` is one
+program, checked with the top-level `commands`, as before.
+
+`parse_components` is pure: it takes what YAML read and returns the components that are well formed beside a
+problem for each one that isn't. It never raises, whatever was written.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+LANGUAGES = ("python", "typescript")
+COMMANDS = ("setup", "test", "lint", "typecheck", "acceptance")
+SETTINGS = ("path", "language", "commands")
+
+_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", re.ASCII)
+_ABSOLUTE = re.compile(r"/|~|[A-Za-z]:")
+_PATTERN = re.compile(r"[*?\[\]]")
+
+
+@dataclass(frozen=True)
+class Component:
+    name: str
+    path: str                 # folders from the repository root, joined with `/`: `apps/web`
+    language: str             # one of LANGUAGES
+    commands: dict[str, str]  # the commands that are set, in the order of COMMANDS; `test` always is
+
+    @property
+    def folders(self) -> tuple[str, ...]:
+        """The path's folders, in the form two paths are compared in: Windows and macOS ignore case."""
+        return tuple(part.casefold() for part in self.path.split("/"))
+
+
+@dataclass
+class Components:
+    """What `components` in package.yaml holds: the well-formed ones, in the order written, and what is wrong
+    with the rest."""
+    items: list[Component] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def names(self) -> list[str]:
+        return [c.name for c in self.items]
+
+    def get(self, name: str) -> Component | None:
+        return next((c for c in self.items if c.name == name), None)
+
+
+def _kind(value: object) -> str:
+    return type(value).__name__
+
+
+def clean_path(written: object) -> tuple[str, str]:
+    """A component's path as (folders joined with `/`, "") or as ("", why it can't be used)."""
+    if written is None or (isinstance(written, str) and not written.strip()):
+        return "", "is required"
+    if not isinstance(written, str):
+        return "", f"must be text, not {_kind(written)}"
+    text = written.strip()
+    if "\\" in text:
+        return "", f"{written!r} must use / between folders"
+    if _ABSOLUTE.match(text):
+        return "", f"{written!r} must be relative to the repository root"
+    if "\n" in text or "\r" in text:
+        return "", f"{written!r} must be one line"
+    if _PATTERN.search(text):
+        return "", f"{written!r} must be one folder, not a pattern"
+    parts = [part.strip() for part in text.split("/") if part.strip() not in ("", ".")]
+    if not parts:
+        return "", f"{written!r} can't be the repository root: a component is a folder inside it"
+    if ".." in parts:
+        return "", f"{written!r} can't leave the repository (..)"
+    if parts[0].casefold() == ".git":
+        return "", f"{written!r} can't be inside .git"
+    return "/".join(parts), ""
+
+
+def _language(written: object) -> tuple[str, str]:
+    if written is None or written == "":
+        return "", "is required: python or typescript"
+    language = written.strip().lower() if isinstance(written, str) else ""
+    if language not in LANGUAGES:
+        return "", f"{written!r} must be python or typescript"
+    return language, ""
+
+
+def _commands(written: object, where: str) -> tuple[dict[str, str], list[str]]:
+    if written is None or written == {}:
+        return {}, [f"{where} is required, with at least test"]
+    if not isinstance(written, dict):
+        return {}, [f"{where} must be a mapping ({', '.join(COMMANDS)}), not {_kind(written)}"]
+    problems = [f"{where}.{key} isn't a command ({', '.join(COMMANDS)})" for key in written if key not in COMMANDS]
+    found: dict[str, str] = {}
+    for name in COMMANDS:
+        value = written.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            problems.append(f"{where}.{name} must be text, not {_kind(value)}")
+        elif value.strip():
+            found[name] = value.strip()
+    if "test" not in found and not any(p.startswith(f"{where}.test ") for p in problems):
+        problems.append(f"{where}.test is required")
+    return found, problems
+
+
+def _overlap(new: Component, others: list[Component]) -> str:
+    """Why `new` can't have its folder beside `others`, or "" when it can."""
+    mine = new.folders
+    for other in others:
+        theirs = other.folders
+        if mine == theirs:
+            return f"{new.path} is the folder of components.{other.name} too"
+        if mine[:len(theirs)] == theirs:
+            return f"{new.path} is inside components.{other.name} ({other.path})"
+        if theirs[:len(mine)] == mine:
+            return f"{new.path} holds components.{other.name} ({other.path})"
+    return ""  # mutation: ok, the caller only reads whether it is empty, and mypy holds it to text
+
+
+def parse_components(raw: object) -> Components:
+    """The components `raw` declares. `raw` is the value of `components` in package.yaml as YAML read it (None
+    when the key is absent)."""
+    found = Components()
+    if raw is None or raw == {}:
+        return found
+    if not isinstance(raw, dict):
+        found.problems.append(f"components must be a mapping of name: {{path, language, commands}}, not {_kind(raw)}")
+        return found
+    for name, entry in raw.items():
+        if not isinstance(name, str) or not _NAME.fullmatch(name):
+            found.problems.append(f"components: the name {name!r} must be lowercase letters, digits and hyphens, "
+                                  "starting with a letter (web, api, admin-ui)")
+            continue
+        where = f"components.{name}"
+        if not isinstance(entry, dict):
+            found.problems.append(f"{where} must be a mapping with path, language and commands, not {_kind(entry)}")
+            continue
+        problems = [f"{where}: {key} isn't a component setting ({', '.join(SETTINGS)})"
+                    for key in entry if key not in SETTINGS]
+        path, why = clean_path(entry.get("path"))
+        if why:
+            problems.append(f"{where}.path {why}")
+        language, why = _language(entry.get("language"))
+        if why:
+            problems.append(f"{where}.language {why}")
+        commands, more = _commands(entry.get("commands"), f"{where}.commands")
+        problems += more
+        if not problems:
+            component = Component(name, path, language, commands)
+            why = _overlap(component, found.items)
+            if why:
+                problems.append(f"{where}.path {why}")
+            else:
+                found.items.append(component)
+        found.problems += problems
+    return found
