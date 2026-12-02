@@ -47,6 +47,11 @@ def _files(root: Path, folder: str) -> list[str]:
     return sorted(p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file())
 
 
+def _shipped(stack: str) -> bytes:
+    """A skeleton's lockfile as its scaffolds have it: with `\\n` line ends, whatever git checked the template out with."""
+    return (templates_dir() / "stacks" / stack / "pnpm-lock.yaml").read_bytes().replace(b"\r\n", b"\n")
+
+
 def test_r2_each_component_gets_its_skeleton_in_its_own_folder(plan, tmp_path):
     result = scaffold(_components(plan, WEB, API), tmp_path / "out", git=False)
     root = result.path
@@ -88,8 +93,7 @@ def test_r2_each_components_files_are_filled_in_for_that_component(plan, tmp_pat
 
 def test_r2_a_components_lockfile_is_its_skeletons_unchanged(plan, tmp_path):
     root = scaffold(_components(plan, WEB, API), tmp_path / "out", git=False).path
-    shipped = templates_dir() / "stacks/react/pnpm-lock.yaml"
-    assert (root / "apps/web/pnpm-lock.yaml").read_bytes() == shipped.read_bytes()
+    assert (root / "apps/web/pnpm-lock.yaml").read_bytes() == _shipped("react")
 
 
 def test_r2_the_typescript_components_are_a_pnpm_workspace_with_a_lockfile_each(plan, tmp_path):
@@ -99,8 +103,7 @@ def test_r2_the_typescript_components_are_a_pnpm_workspace_with_a_lockfile_each(
     assert workspace == {"packages": ["apps/web", "packages/shared"], "sharedWorkspaceLockfile": False}
     assert (root / "packages/shared/src/index.ts").is_file() and not (root / "packages/shared/src/App.tsx").exists()
     assert json.loads((root / "packages/shared/package.json").read_text())["name"] == "streak-shared"
-    assert (root / "packages/shared/pnpm-lock.yaml").read_bytes() \
-        == (templates_dir() / "stacks/typescript/pnpm-lock.yaml").read_bytes()
+    assert (root / "packages/shared/pnpm-lock.yaml").read_bytes() == _shipped("typescript")
 
 
 def test_r2_a_repository_of_python_components_has_no_pnpm_workspace(plan, tmp_path):
