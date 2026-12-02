@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="2" failures="1" errors="0" time="0.003192097">
+    <testsuite name="tests/empty.test.ts" timestamp="2026-12-02T07:28:08.975Z" hostname="host" tests="1" failures="1" errors="0" skipped="0" time="0">
+        <testcase classname="tests/empty.test.ts" name="tests/empty.test.ts" time="0">
+            <failure message="No test suite found in file /work/repo/tests/empty.test.ts" type="Error">
+Error: No test suite found in file /work/repo/tests/empty.test.ts
+            </failure>
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/smoke.test.ts" timestamp="2026-12-02T07:28:08.977Z" hostname="host" tests="1" failures="0" errors="0" skipped="0" time="0.003192097">
+        <testcase classname="tests/smoke.test.ts" name="the package loads" time="0.001827067">
+        </testcase>
+    </testsuite>
+</testsuites>

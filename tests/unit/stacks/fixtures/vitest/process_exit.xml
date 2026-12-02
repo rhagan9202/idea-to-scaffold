@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="2" failures="1" errors="0" time="0.002530437">
+    <testsuite name="tests/exit.test.ts" timestamp="2026-12-02T07:28:09.626Z" hostname="host" tests="1" failures="1" errors="0" skipped="0" time="0">
+        <testcase classname="tests/exit.test.ts" name="tests/exit.test.ts" time="0">
+            <failure message="process.exit unexpectedly called with &quot;0&quot; (test file: /work/repo/tests/exit.test.ts)" type="Error">
+Error: process.exit unexpectedly called with &quot;0&quot; (test file: /work/repo/tests/exit.test.ts)
+ ❯ tests/exit.test.ts:3:9
+            </failure>
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/smoke.test.ts" timestamp="2026-12-02T07:28:09.630Z" hostname="host" tests="1" failures="0" errors="0" skipped="0" time="0.002530437">
+        <testcase classname="tests/smoke.test.ts" name="the package loads" time="0.001288526">
+        </testcase>
+    </testsuite>
+</testsuites>

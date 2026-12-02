@@ -21,6 +21,7 @@ The only runtime dependency is PyYAML.
 | --- | --- | --- | --- |
 | `python` | pytest, run with `uv` | pytest's JUnit report | Oracle (`uv run python -m <module>`) |
 | `node` (also `javascript`) | `node --test`; CI uses Node 22 | `node --test`'s JUnit reporter | Oracle (`node .`) |
+| `typescript` (also `ts`) | Vitest, run with pnpm; CI uses Node 22 | Vitest's JUnit reporter | In-tree |
 | `generic` | Whatever `commands.test` runs | Exit codes only, so the report-based checks don't apply | In-tree |
 
 ## The sandbox, platform by platform
