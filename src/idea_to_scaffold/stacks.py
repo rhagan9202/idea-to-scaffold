@@ -221,7 +221,11 @@ STACK_COMMANDS = {
     "typescript": {"setup": "pnpm install --frozen-lockfile", "test": "pnpm test", "lint": "pnpm typecheck && pnpm lint",
                    "acceptance": "pnpm exec vitest run --config vitest.acceptance.config.ts"},
 }
-# The scripts the typescript skeleton's package.json has (templates/stacks/typescript/package.json.tmpl).
+# The react skeleton is the typescript one with React, Vite and component tests that render into jsdom (R7): the same
+# commands run it. `stack.language: typescript` with `stack.framework: react` chooses it (`skeleton`).
+STACK_COMMANDS["react"] = STACK_COMMANDS["typescript"]
+# The scripts the typescript and react skeletons' package.json files have for the stack's commands
+# (templates/stacks/typescript/package.json.tmpl; the react one also has Vite's dev, build and preview).
 TYPESCRIPT_SCRIPTS = {"test": "vitest run", "lint": "eslint .", "typecheck": "tsc --noEmit"}
 
 
@@ -246,6 +250,14 @@ def stack_name(language: object) -> str:
     return STACK_ALIASES.get(name, name)
 
 
+def skeleton(language: object, framework: object = "") -> str:
+    """The skeleton folder for a stack: the language's own, or `react` for TypeScript with the React framework."""
+    name = stack_name(language)
+    if name == "typescript" and str(framework or "").strip().lower() == "react":
+        return "react"
+    return name
+
+
 def stack_commands(language: object, acceptance: str = "tests/acceptance") -> dict[str, str]:
     """The commands the stack's skeleton works with, or {} for a stack with no skeleton."""
     commands = STACK_COMMANDS.get(stack_name(language), {})
@@ -267,7 +279,7 @@ def node_test_files(acceptance: str) -> str:
 def skeleton_scripts(language: object, acceptance: str = "tests/acceptance") -> dict[str, str] | None:
     """The scripts the stack's skeleton puts in package.json (the node skeleton's only one is `test`), or None for a
     stack whose skeleton has no package.json."""
-    if stack_name(language) == "typescript":
+    if stack_name(language) in ("typescript", "react"):
         return dict(TYPESCRIPT_SCRIPTS)
     if stack_name(language) != "node":
         return None

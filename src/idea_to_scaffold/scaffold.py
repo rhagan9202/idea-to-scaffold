@@ -16,7 +16,7 @@ from .backlog import BacklogError, load_backlog
 from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
 from .linker import link_package
 from .package import GENERATED_MARKER, Package, parse_front_matter, templates_dir
-from .stacks import node_test_files, oracle_commands, stack_name
+from .stacks import node_test_files, oracle_commands, skeleton, stack_name
 from .upgrade import DISTRIBUTION, ITS_REPO, installed_direct_url  # ITS_REPO: where scaffolded CI installs `its` from
 from .validate import Report, validate
 
@@ -202,7 +202,7 @@ def available_stacks() -> list[str]:
 
 def _render_stack(pkg: Package, root: Path, written: list[str], warnings: list[str]) -> None:
     stacks = templates_dir() / "stacks"
-    stack = stacks / stack_name(pkg.language)
+    stack = stacks / skeleton(pkg.language, pkg.get("stack.framework"))
     if not stack.is_dir():
         warnings.append(
             f"no skeleton for stack.language {pkg.language!r} (available: {', '.join(available_stacks())}); "

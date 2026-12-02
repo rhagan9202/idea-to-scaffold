@@ -96,7 +96,7 @@ project:
 stack:                             # what the scaffolder sets up
   language: "python"               # python and node (or javascript) have a skeleton; anything else gets the generic one
   runtime: "3.12"
-  framework: "fastapi"             # optional
+  framework: "fastapi"             # optional; "react" with language typescript chooses the React skeleton
   package_manager: "uv"            # optional
   test: "pytest"                   # optional
   lint: "ruff"                     # optional

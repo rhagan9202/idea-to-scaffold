@@ -67,6 +67,9 @@ jobs:
         with:
           node-version: "22"
       - run: corepack enable
+      # The gate's sandbox needs unprivileged user namespaces, which Ubuntu 24.04 restricts: the React skeleton's
+      # component tests are run inside it, with no network.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: pip install -e '.[dev]'
       - run: pytest -q -rfEs tests/integration/stacks
   # The testing standard's checks on what a pull request changed (docs/testing.md): coverage of the changed lines

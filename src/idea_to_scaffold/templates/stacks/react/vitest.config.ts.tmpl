@@ -1,0 +1,15 @@
+import react from "@vitejs/plugin-react";
+import { configDefaults, defineConfig } from "vitest/config";
+
+export default defineConfig({
+  plugins: [react()],
+  test: {
+    // Components render into jsdom, a DOM inside the test process: no browser and no network.
+    environment: "jsdom",
+    setupFiles: ["vitest.setup.ts"],
+    include: ["tests/**/*.test.{ts,tsx}"],
+    // The held-out tests are the lead's: `its land` and `its gate` run them with commands.acceptance
+    // (vitest.acceptance.config.ts). The test command never does.
+    exclude: [...configDefaults.exclude, "${acceptance}/**"],
+  },
+});
