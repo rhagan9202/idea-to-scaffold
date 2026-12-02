@@ -1,6 +1,7 @@
 # Stack skeletons
 
-`its scaffold` copies `stacks/<stack.language>/` into the new repo (falling back to `generic/`).
+`its scaffold` copies `stacks/<stack.language>/` into the new repo (falling back to `generic/`), or `stacks/react/`
+for `stack.language: typescript` with `stack.framework: react`.
 
 - `${var}` placeholders are filled from `package.yaml`: `name`, `slug`, `summary`, `module` (slug with `_`),
   `runtime`, `runtime_nodot`, `cmd_setup`, `cmd_test`, `cmd_lint`, `cmd_run`.
@@ -12,5 +13,10 @@
   When `package.json.tmpl`'s dependencies change, regenerate the lockfile from a scaffold (`pnpm install`) and copy
   it back; the real-tools test (`tests/integration/stacks/`) fails while they disagree. A `stack.language` of `ts`
   uses it. Its held-out tests run from `vitest.acceptance.config.ts`.
+- `react/` is the typescript skeleton with React, Vite (`pnpm dev`, `pnpm build`) and component tests: Vitest
+  renders them into jsdom with Testing Library (`vitest.setup.ts` adds the DOM matchers and cleans up after each
+  test), so they need no browser and no network. Its workflows and `.gitignore` are copies of `typescript/`'s, and
+  the tools the two share are pinned alike (the unit tests hold both to that). It has its own `pnpm-lock.yaml`:
+  regenerate it the same way.
 - `node/` runs its tests with Node's built-in runner (`node --test`), whose results the done gate reads
   (`stacks.py`); keep the `test` script on it, or the gate has only the exit code to go on.

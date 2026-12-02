@@ -12,7 +12,8 @@ from string import Template
 import pytest
 
 ACCEPTANCE = "pnpm exec vitest run --config vitest.acceptance.config.ts"
-SKELETON = Path(__file__).resolve().parents[3] / "src/idea_to_scaffold/templates/stacks/typescript"
+SKELETONS = Path(__file__).resolve().parents[3] / "src/idea_to_scaffold/templates/stacks"
+SKELETON = SKELETONS / "typescript"
 
 real_tools = pytest.mark.skipif(os.environ.get("ITS_REAL_TOOLS") != "1",
                                 reason="set ITS_REAL_TOOLS=1 (with pnpm on PATH) to run the skeleton's tools")
@@ -24,9 +25,9 @@ def run(root: Path, *command: str) -> subprocess.CompletedProcess:
     return subprocess.run([exe, *command[1:]], cwd=root, capture_output=True, text=True, timeout=600)
 
 
-def install(root: Path) -> Path:
-    """The typescript skeleton in `root`, with its dependencies installed from the shipped lockfile."""
-    shutil.copytree(SKELETON, root)
+def install(root: Path, skeleton: str = "typescript") -> Path:
+    """A skeleton in `root`, with its dependencies installed from the shipped lockfile."""
+    shutil.copytree(SKELETONS / skeleton, root)
     for path in list(root.rglob("*.tmpl")):
         text = Template(path.read_text()).safe_substitute(slug="demo", summary="A demo.", runtime="22",
                                                           acceptance="tests/acceptance")

@@ -1,0 +1,12 @@
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
+
+// The held-out acceptance tests, which commands.acceptance runs: `pnpm exec vitest run --config vitest.acceptance.config.ts`.
+export default defineConfig({
+  plugins: [react()],
+  test: {
+    environment: "jsdom",
+    setupFiles: ["vitest.setup.ts"],
+    include: ["${acceptance}/**/*.test.{ts,tsx}"],
+  },
+});

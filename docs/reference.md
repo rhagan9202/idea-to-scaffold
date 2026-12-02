@@ -15,6 +15,8 @@ design and a project plan are optional, and only the requirements need approval 
 project, `its new DIR --profile full` starts a plan with every doc. `--stack node` fills in the Node skeleton's
 commands (`npm test`, and `node --test "tests/acceptance/**/*.test.js"` for the held-out tests) instead of Python's.
 `--stack typescript` fills in the TypeScript skeleton's: pnpm with a committed lockfile, Vitest, ESLint and `tsc`.
+`--stack react` is TypeScript with `stack.framework: react`: the same commands, on a skeleton with React, Vite and
+component tests that render into jsdom, so the gate runs them with no browser.
 
 `its validate` also warns about commands and items that read well in a plan and fail once the checks run, each with
 what works instead: `node --test` given a folder (it takes files or quoted globs), a test command that also runs the
@@ -146,7 +148,7 @@ its import examples/punchcard/chat-export.md --into /tmp/punchcard-plan
 
 | Command | What it does |
 | ------- | ------------ |
-| `its new DIR [--profile full] [--stack node\|typescript] [--json]` | Create a blank planning package to fill in by hand (lite unless `--profile full`), with the commands of the stack's skeleton (python unless `--stack node` or `--stack typescript`) |
+| `its new DIR [--profile full] [--stack node\|typescript\|react] [--json]` | Create a blank planning package to fill in by hand (lite unless `--profile full`), with the commands of the stack's skeleton (python unless `--stack node` or `--stack typescript`) |
 | `its import EXPORT.md --into DIR [--overwrite] [--json]` | Extract `<!-- file: … -->` blocks from a chat export, add default playbooks, cross-link, validate. Refuses to replace files you've edited unless `--overwrite` (originals kept as `.orig`) |
 | `its link [DIR] [--check] [--json]` | Link every ID reference to its definition, refresh nav blocks (upstream, next, backlinks) and `planning/README.md`, and rewrite the commands blocks from `package.yaml`: the lists between `<!-- its:commands -->` markers in `AGENTS.md` and `HANDOFF.md`, and the steps between `# its:commands` markers in the CI workflow. `package.yaml` is the one place to change a command. An unmarked command list gets the markers when every line in it is a `package.yaml` command. In a claim's checkout the commands blocks are left to the lead. `--check` exits 8 if anything drifted (for CI; `link_outdated` with `--json`) |
 | `its validate [DIR] [--trace] [--sizing] [--json]` | Check required files, front matter, ID definitions, traceability, backlog rules, broken links and anchors, `AGENTS.md` sections, readiness. `--trace` also lists Must acceptance criteria that no test names (`test_fr_001_ac2_...`), and exits 1 if there are any. `--sizing` warns about todo and proposed items too big or vague for one agent run (no Touches, more than 3 code paths in Touches, with tests, fixtures and lockfiles not counted, more than 2 requirements or 5 Must criteria, no Verify command, "improve X" with no Done when); it never fails. It also warns about commands and items that won't run as planned on the stack (a folder given to `node --test`, a missing npm script, no `commands.acceptance`, an unbackticked Verify, an ignored Touches path), and about open items with no Touches, which is an error under `gate.checks.no_touches: enforce` |

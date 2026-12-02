@@ -57,6 +57,11 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   the lint script. Each of these files is also looked for among the files git ignores. Source that imports
   `vitest` or `@playwright/test` outside a test file, reads `import.meta.vitest`, or assigns to what a test
   imported from them is `runner_tampering`.
+- A `react` skeleton (`its new --stack react`, or `stack.language: typescript` with `stack.framework: react`):
+  the TypeScript skeleton with React, Vite and a component test. Component tests render into jsdom with Testing
+  Library, inside the test process, so the gate runs them in its sandbox with no browser and no network, reads
+  their results from Vitest's report, and applies the tamper checks to `.tsx` tests. The commands are the
+  TypeScript stack's.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 
