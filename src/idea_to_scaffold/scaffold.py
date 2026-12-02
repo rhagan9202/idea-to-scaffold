@@ -11,8 +11,9 @@ from string import Template
 
 import yaml
 
-from . import blocks, gitx, pin
+from . import blocks, gitx, pin, workspace
 from .backlog import BacklogError, load_backlog
+from .components import Component
 from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
 from .linker import link_package
 from .package import GENERATED_MARKER, Package, parse_front_matter, templates_dir
@@ -200,8 +201,31 @@ def available_stacks() -> list[str]:
     return sorted(p.name for p in stacks.iterdir() if p.is_dir())
 
 
+def _render_tree(source: Path, files: list[str], prefix: str, variables: dict[str, str], root: Path,
+                 written: list[str], warnings: list[str], pin_warnings: list[str]) -> None:
+    """Write a skeleton's `files` (paths from `source`) under `prefix` in `root`, filled in with `variables`."""
+    for name in files:
+        rel = name.replace("__module__", variables["module"])
+        if rel.endswith(".tmpl"):
+            rel = rel[: -len(".tmpl")]
+        text = (source / name).read_text(encoding="utf-8")
+        if "${its_source}" in text:
+            warnings.extend(w for w in pin_warnings if w not in warnings)  # only when CI installs its
+        _write(root, prefix + rel, Template(text).safe_substitute(variables), written)
+
+
+def _files(folder: Path) -> list[str]:
+    return [path.relative_to(folder).as_posix() for path in sorted(folder.rglob("*")) if path.is_file()]
+
+
 def _render_stack(pkg: Package, root: Path, written: list[str], warnings: list[str]) -> None:
     stacks = templates_dir() / "stacks"
+    pin_warnings: list[str] = []
+    variables = _variables(pkg, pin_warnings)
+    components = pkg.components.items
+    if components:
+        _render_components(components, variables, root, written, warnings, pin_warnings)
+        return
     stack = stacks / skeleton(pkg.language, pkg.get("stack.framework"))
     if not stack.is_dir():
         warnings.append(
@@ -209,18 +233,24 @@ def _render_stack(pkg: Package, root: Path, written: list[str], warnings: list[s
             "used the generic skeleton (empty src/ and tests/, no build or CI files)"
         )
         stack = stacks / "generic"
-    pin_warnings: list[str] = []
-    variables = _variables(pkg, pin_warnings)
-    for path in sorted(stack.rglob("*")):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(stack).as_posix().replace("__module__", variables["module"])
-        if rel.endswith(".tmpl"):
-            rel = rel[: -len(".tmpl")]
-        text = path.read_text(encoding="utf-8")
-        if "${its_source}" in text:
-            warnings.extend(w for w in pin_warnings if w not in warnings)  # only when CI installs its
-        _write(root, rel, Template(text).safe_substitute(variables), written)
+    _render_tree(stack, _files(stack), "", variables, root, written, warnings, pin_warnings)
+
+
+def _render_components(components: list[Component], variables: dict[str, str], root: Path, written: list[str],
+                       warnings: list[str], pin_warnings: list[str]) -> None:
+    """A repository of components (`workspace.py`): the root gets what they share, and each component the skeleton
+    of its language and framework in its own folder, lockfile included."""
+    shared = templates_dir() / "workspace"
+    _render_tree(shared, _files(shared), "", {**variables, "node_runtime": workspace.RUNTIMES["typescript"],
+                                             "python_runtime": workspace.RUNTIMES["python"]},
+                 root, written, warnings, pin_warnings)
+    listing = workspace.pnpm_workspace(components)
+    if listing is not None:
+        _write(root, "pnpm-workspace.yaml", listing, written)
+    for component in components:
+        stack = templates_dir() / "stacks" / skeleton(component.language, component.framework)
+        _render_tree(stack, workspace.skeleton_files(_files(stack)), component.path + "/",
+                     workspace.component_variables(variables, component), root, written, warnings, pin_warnings)
 
 
 def _protect(root: Path) -> list[str]:
@@ -438,7 +468,8 @@ def scaffold(
                                    "enforce")
         manifest = root / "docs/planning/package.yaml"
         text = manifest.read_text(encoding="utf-8")
-        oracle = oracle_commands(pkg.get("stack.language"), pkg.slug.replace("-", "_"))
+        # A repository of components has no one program for an oracle's held-out tests to drive.
+        oracle = {} if pkg.components.items else oracle_commands(pkg.get("stack.language"), pkg.slug.replace("-", "_"))
         if oracle:
             changed = _oracle_commands(text, oracle)
             if _has_entry(changed):
