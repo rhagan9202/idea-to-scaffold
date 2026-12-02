@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="1" failures="0" errors="0" time="0.002288048">
+    <testsuite name="tests/smoke.test.ts" timestamp="2026-12-02T07:28:10.231Z" hostname="host" tests="1" failures="0" errors="0" skipped="0" time="0.002288048">
+        <testcase classname="tests/smoke.test.ts" name="the package loads" time="0.001238921">
+        </testcase>
+    </testsuite>
+</testsuites>

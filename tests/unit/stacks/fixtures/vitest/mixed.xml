@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="8" failures="2" errors="0" time="0.01011985">
+    <testsuite name="tests/mix.test.ts" timestamp="2026-12-02T07:28:07.650Z" hostname="host" tests="7" failures="2" errors="0" skipped="3" time="0.00711739">
+        <testcase classname="tests/mix.test.ts" name="passes" time="0.001253322">
+        </testcase>
+        <testcase classname="tests/mix.test.ts" name="fails &amp; &lt;odd&gt;" time="0.003921066">
+            <failure message="expected 1 to be 2 // Object.is equality" type="AssertionError">
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ tests/mix.test.ts:7:13
+            </failure>
+        </testcase>
+        <testcase classname="tests/mix.test.ts" name="skipped one" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="tests/mix.test.ts" name="todo one" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="tests/mix.test.ts" name="group &gt; inner &gt; nested passes" time="0.000241169">
+        </testcase>
+        <testcase classname="tests/mix.test.ts" name="group &gt; conditionally skipped" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="tests/mix.test.ts" name="throws" time="0.000489096">
+            <failure message="boom
+second line" type="Error">
+Error: boom
+second line
+ ❯ tests/mix.test.ts:20:9
+            </failure>
+        </testcase>
+    </testsuite>
+    <testsuite name="tests/smoke.test.ts" timestamp="2026-12-02T07:28:07.657Z" hostname="host" tests="1" failures="0" errors="0" skipped="0" time="0.00300246">
+        <testcase classname="tests/smoke.test.ts" name="the package loads" time="0.001695533">
+        </testcase>
+    </testsuite>
+</testsuites>

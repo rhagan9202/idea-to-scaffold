@@ -2,11 +2,8 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import subprocess
 from pathlib import Path
-from string import Template
 
 import pytest
 
@@ -16,16 +13,12 @@ from idea_to_scaffold.package import Package
 from idea_to_scaffold.scaffold import scaffold
 from idea_to_scaffold.validate import validate
 
+from .real import ACCEPTANCE, real_tools
+from .real import run as _run
+
 FILES = [".github/workflows/ci.yml", ".github/workflows/its-gate.yml", ".gitignore", "eslint.config.js",
          "package.json", "pnpm-lock.yaml", "src/index.ts", "tests/smoke.test.ts", "tsconfig.json",
          "vitest.acceptance.config.ts", "vitest.config.ts"]
-ACCEPTANCE = "pnpm exec vitest run --config vitest.acceptance.config.ts"
-
-# The skeleton with pnpm, Vitest, ESLint and tsc themselves: needs the network, so only where it is asked for (CI's
-# real-tools job sets ITS_REAL_TOOLS=1).
-real_tools = pytest.mark.skipif(os.environ.get("ITS_REAL_TOOLS") != "1",
-                                reason="set ITS_REAL_TOOLS=1 (with pnpm on PATH) to run the skeleton's tools")
-
 
 def _typescript(plan: Path, **settings: str) -> Path:  # acceptance="" leaves commands.acceptance unset
     """The Streak plan as a TypeScript package."""
@@ -102,27 +95,6 @@ def test_r2_the_skeleton_follows_a_held_out_folder_of_another_name(plan, tmp_pat
     root = scaffold(_typescript(plan, acceptance_path="checks/held-out"), tmp_path / "out", git=False).path
     assert '"checks/held-out/**"],' in (root / "vitest.config.ts").read_text()
     assert 'include: ["checks/held-out/**/*.test.ts"]' in (root / "vitest.acceptance.config.ts").read_text()
-
-
-def _run(root: Path, *command: str) -> subprocess.CompletedProcess:
-    exe = shutil.which(command[0])
-    assert exe, f"ITS_REAL_TOOLS=1 needs {command[0]} on PATH"  # asked for and missing is a failure, not a skip
-    return subprocess.run([exe, *command[1:]], cwd=root, capture_output=True, text=True, timeout=600)
-
-
-@pytest.fixture(scope="module")
-def installed(tmp_path_factory) -> Path:
-    """A scaffolded TypeScript repository with its dependencies installed from the shipped lockfile."""
-    root = tmp_path_factory.mktemp("ts") / "repo"
-    shutil.copytree(Path(__file__).resolve().parents[3] / "src/idea_to_scaffold/templates/stacks/typescript", root)
-    for path in list(root.rglob("*.tmpl")):
-        text = Template(path.read_text()).safe_substitute(slug="demo", summary="A demo.", runtime="22",
-                                                          acceptance="tests/acceptance")
-        path.with_suffix("").write_text(text)
-        path.unlink()
-    done = _run(root, "pnpm", "install", "--frozen-lockfile")
-    assert done.returncode == 0, done.stdout + done.stderr
-    return root
 
 
 @real_tools

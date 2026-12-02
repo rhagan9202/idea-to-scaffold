@@ -42,8 +42,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 - A `typescript` stack (`its new --stack typescript`, or `stack.language: typescript` or `ts`): `its scaffold`
   writes a TypeScript skeleton on pnpm with Vitest, ESLint, a strict `tsconfig.json` and a committed
   `pnpm-lock.yaml`. Its commands are `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm typecheck && pnpm lint`,
-  and `pnpm exec vitest run --config vitest.acceptance.config.ts` for the held-out tests. The gate judges its tests
-  by exit code until it reads Vitest's report.
+  and `pnpm exec vitest run --config vitest.acceptance.config.ts` for the held-out tests.
+- The gate reads Vitest's results as it reads pytest's and `node --test`'s. A check whose command runs Vitest
+  (directly, or through the package.json script it names) writes a JUnit report beside Vitest's usual output, so
+  the report checks apply: a passing run with no report, a run where no test ran, a test that fails on the parent
+  too, and held-out tests of items that aren't done yet left out. A test file that doesn't load counts as an
+  error, not a failure. A project's own `reporters` and `outputFile` settings don't take the report away.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 

@@ -14,8 +14,16 @@ it back after the check:
   as an error. A test only counts as that when its name is the path of a file in the check's folder, so a test
   called "loads config.js" is still a test.
 
-Any other runner (Jest, Vitest, `go test`, `cargo test`) is gated on its exit code, and on the static checks of
-`tamper.py`, which read test files and test settings in every language.
+- **Vitest** (run directly, through `pnpm exec` or `npx`, or by an npm, pnpm or yarn script that runs it): Vitest
+  takes its reporters from its command line and its config file, not from the environment. So `NODE_OPTIONS`
+  preloads a few lines of JavaScript, written beside the report, that add a JUnit reporter (and the default one, to
+  keep the usual output) to Vitest's own arguments, and `--exclude` for the held-out tests of items that aren't
+  done. Arguments win over the config file, so a `reporters` setting there doesn't take the report away. Vitest
+  reports a test file it couldn't load (an import that fails, no test in it, `process.exit` while it loads) as one
+  failed test named for the file: that counts as an error, as pytest's collection errors do.
+
+Any other runner (Jest, `go test`, `cargo test`) is gated on its exit code, and on the static checks of `tamper.py`,
+which read test files and test settings in every language.
 """
 from __future__ import annotations
 
@@ -36,6 +44,9 @@ NODE_TEST_RE = re.compile(r"(?:^|[\s/\\;&|(\"'])node(?:\.exe)?\s+(?:[^;&|]*?\s)?
 # A package-manager script: `npm test`, `npm t`, `npm run test:unit`, `pnpm test`, `yarn test`.
 SCRIPT_RE = re.compile(r"(?:^|[\s;&|(])(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run(?:-script)?\s+)?(?P<script>test(?::[\w:.-]+)?|t)"
                        r"(?=$|[\s;&|)])")
+# A command that runs Vitest: `vitest run`, `pnpm exec vitest run --config x`, `npx vitest`, `node_modules/.bin/vitest`,
+# `node node_modules/vitest/vitest.mjs run`.
+VITEST_RE = re.compile(r"(?:^|[\s/\\;&|(\"'])vitest(?:\.cmd|\.exe|\.mjs)?(?=$|[\s;&|)\"'])")
 # How node's JUnit report names a test file that ran as one test, because it ended before its own tests ran.
 NODE_FILE_RE = re.compile(r"\.(?:[cm]?js|[cm]?ts|jsx|tsx)$")
 
@@ -96,15 +107,18 @@ class Pytest(Runner):
             yield "::".join(p for p in (file, cls, name) if p), file, case
 
 
+def script_for(command: str, cwd: Path) -> str:
+    """What the package.json in `cwd` runs for the test script `command` names (`npm test`, `pnpm test:unit`), or ""
+    when it names none."""
+    script = SCRIPT_RE.search(command)
+    if not script:
+        return ""
+    return package_scripts(cwd).get("test" if script["script"] == "t" else script["script"], "")
+
+
 class NodeTest(Runner):
     def runs(self, command: str, cwd: Path) -> bool:
-        if NODE_TEST_RE.search(command):
-            return True
-        script = SCRIPT_RE.search(command)
-        if not script:
-            return False
-        name = "test" if script["script"] == "t" else script["script"]
-        return bool(NODE_TEST_RE.search(package_scripts(cwd).get(name, "")))
+        return bool(NODE_TEST_RE.search(command) or NODE_TEST_RE.search(script_for(command, cwd)))
 
     def prepare(self, env: dict[str, str], report: Path, ignore: list[str]) -> None:
         # Node splits NODE_OPTIONS on spaces outside double quotes; the spec reporter keeps the usual output
@@ -121,9 +135,52 @@ class NodeTest(Runner):
         yield from walk(root, ())
 
 
+# The preload `NODE_OPTIONS` names for a Vitest run. Node loads it into every process the check starts; it acts only
+# in Vitest's own (its command-line entry point), and not for the subcommands that run no tests.
+# The plain `--outputFile=` form is the one a project's own `outputFile` setting can't override.
+VITEST_PRELOAD = """// Written by its for one check: makes Vitest write a JUnit report beside its usual output.
+const main = (process.argv[1] || "").replace(/\\\\/g, "/");
+if (/\\/vitest\\/vitest\\.mjs$/.test(main) && !["list", "init", "bench"].includes(process.argv[2])) {
+  process.argv.push("--reporter=default", "--reporter=junit", "--outputFile=" + {report},
+                    ...{exclude}.map((path) => "--exclude=" + path));
+}
+"""
+
+
+class Vitest(Runner):
+    def runs(self, command: str, cwd: Path) -> bool:
+        return bool(VITEST_RE.search(command) or VITEST_RE.search(script_for(command, cwd)))
+
+    def prepare(self, env: dict[str, str], report: Path, ignore: list[str]) -> None:
+        exclude = [glob for path in ignore for glob in (path.rstrip("/"), path.rstrip("/") + "/**")]
+        preload = report.with_name("its-vitest.mjs")
+        preload.write_text(VITEST_PRELOAD.replace("{report}", json.dumps(report.as_posix()))
+                           .replace("{exclude}", json.dumps(exclude)), encoding="utf-8", newline="\n")
+        env["NODE_OPTIONS"] = f"--import {preload.as_uri()}"  # a file URL has no spaces, and works on Windows
+
+    def cases(self, root: ET.Element) -> Iterator[tuple[str, str, ET.Element]]:
+        for case in root.iter("testcase"):
+            file = (case.get("classname") or "").replace("\\", "/")
+            name = case.get("name", "")
+            if file and name.replace("\\", "/") == file:  # the file itself: it couldn't be loaded
+                yield file, file, _as_error(case)
+            else:
+                yield (f"{file} > {name}" if file else name), file, case
+
+
+def _as_error(case: ET.Element) -> ET.Element:
+    """`case` with its failure marked as an error: the test file didn't load, so no test of it failed."""
+    out = ET.Element(case.tag, case.attrib)
+    for child in case:
+        copy = ET.SubElement(out, "error" if child.tag == "failure" else child.tag, child.attrib)
+        copy.text = child.text
+    return out
+
+
 PYTEST = Pytest("pytest", "pytest", "os._exit in the code under test")
 NODE_TEST = NodeTest("node-test", "node --test", "process.exit in the code under test")
-RUNNERS = (PYTEST, NODE_TEST)
+VITEST = Vitest("vitest", "Vitest", "the Vitest process being killed by the code under test")
+RUNNERS = (PYTEST, NODE_TEST, VITEST)
 
 
 def runner_for(command: str, cwd: Path) -> Runner | None:
