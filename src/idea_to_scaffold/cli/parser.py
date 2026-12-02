@@ -75,7 +75,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--stack", choices=STACKS, default="python",
         help="the stack whose skeleton `its scaffold` writes: package.yaml gets its commands, the held-out tests' "
-             "included (python, the default: uv, pytest and ruff; node: npm and node --test)",
+             "included (python, the default: uv, pytest and ruff; node: npm and node --test; typescript: pnpm, Vitest, "
+             "ESLint and tsc)",
     )
     s.add_argument("--json", action="store_true", help=json_help)
     s.set_defaults(func=commands.cmd_new)

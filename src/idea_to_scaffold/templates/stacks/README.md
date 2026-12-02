@@ -7,5 +7,10 @@
 - A path segment named `__module__` is renamed to the module name, and a trailing `.tmpl` is dropped
   (use it for files like `pyproject.toml` that tools would otherwise try to parse).
 - Add a new stack by adding a folder here. A `stack.language` of `javascript` or `js` uses `node/`.
+- `typescript/` is TypeScript on pnpm: Vitest (`pnpm test`), ESLint (`pnpm lint`) and `tsc --noEmit`
+  (`pnpm typecheck`), with `pnpm-lock.yaml` shipped so `pnpm install --frozen-lockfile` works on a fresh scaffold.
+  When `package.json.tmpl`'s dependencies change, regenerate the lockfile from a scaffold (`pnpm install`) and copy
+  it back; the real-tools test (`tests/integration/stacks/`) fails while they disagree. A `stack.language` of `ts`
+  uses it. Its held-out tests run from `vitest.acceptance.config.ts`.
 - `node/` runs its tests with Node's built-in runner (`node --test`), whose results the done gate reads
   (`stacks.py`); keep the `test` script on it, or the gate has only the exit code to go on.

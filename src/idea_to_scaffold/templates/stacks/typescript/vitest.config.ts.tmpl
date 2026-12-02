@@ -1,0 +1,10 @@
+import { configDefaults, defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    include: ["tests/**/*.test.ts"],
+    // The held-out tests are the lead's: `its land` and `its gate` run them with commands.acceptance
+    // (vitest.acceptance.config.ts). The test command never does.
+    exclude: [...configDefaults.exclude, "${acceptance}/**"],
+  },
+});

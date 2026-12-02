@@ -49,6 +49,26 @@ jobs:
       - run: pytest -q -rfE -n auto -o faulthandler_timeout=300
         env:
           PYTHONUTF8: "1"
+  # Outside tools are tested twice (docs/testing.md): against recorded output in the jobs above, and for real here.
+  # The stack skeletons are installed from their shipped lockfiles and run with pnpm, Vitest, ESLint and tsc.
+  real-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      ITS_REAL_TOOLS: "1"
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: corepack enable
+      - run: pip install -e '.[dev]'
+      - run: pytest -q -rfEs tests/integration/stacks
   # The testing standard's checks on what a pull request changed (docs/testing.md): coverage of the changed lines
   # and mutation testing on them. They compare with the pull request's base, so they only run on pull requests.
   changed-lines:

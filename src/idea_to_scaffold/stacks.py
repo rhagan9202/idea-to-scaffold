@@ -153,14 +153,19 @@ def ended_early(runner: Runner, case: ET.Element, cwd: Path | None = None) -> bo
 # The stacks `its scaffold` has a skeleton for (templates/stacks/<name>/), the other names they go by, and the
 # commands each skeleton works with as it is scaffolded: what `its new --stack` writes into package.yaml, what the
 # planning prompts list, and what `its validate` suggests. `true` is a command that always passes: the node skeleton
-# has no linter, so an item that adds one also sets commands.lint. {acceptance} is the held-out folder.
-STACK_ALIASES = {"javascript": "node", "js": "node", "nodejs": "node"}
+# has no linter, so an item that adds one also sets commands.lint. {acceptance} is the held-out folder. The typescript
+# skeleton's lint command type-checks first: a package has one lint command, and code that doesn't compile isn't clean.
+STACK_ALIASES = {"javascript": "node", "js": "node", "nodejs": "node", "ts": "typescript"}
 STACK_COMMANDS = {
     "python": {"setup": "uv sync", "test": "uv run pytest", "lint": "uv run ruff check .",
                "acceptance": "uv run pytest {acceptance}"},
     "node": {"setup": "npm install", "test": "npm test", "lint": "true",
              "acceptance": 'node --test "{acceptance}/**/*.test.js"'},
+    "typescript": {"setup": "pnpm install --frozen-lockfile", "test": "pnpm test", "lint": "pnpm typecheck && pnpm lint",
+                   "acceptance": "pnpm exec vitest run --config vitest.acceptance.config.ts"},
 }
+# The scripts the typescript skeleton's package.json has (templates/stacks/typescript/package.json.tmpl).
+TYPESCRIPT_SCRIPTS = {"test": "vitest run", "lint": "eslint .", "typecheck": "tsc --noEmit"}
 
 
 # What a new scaffold runs the held-out tests with, as an oracle (`gate.acceptance_run: oracle`): from a folder
@@ -205,6 +210,8 @@ def node_test_files(acceptance: str) -> str:
 def skeleton_scripts(language: object, acceptance: str = "tests/acceptance") -> dict[str, str] | None:
     """The scripts the stack's skeleton puts in package.json (the node skeleton's only one is `test`), or None for a
     stack whose skeleton has no package.json."""
+    if stack_name(language) == "typescript":
+        return dict(TYPESCRIPT_SCRIPTS)
     if stack_name(language) != "node":
         return None
     return {"test": "node --test " + node_test_files(acceptance).replace('\\"', '"')}

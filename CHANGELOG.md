@@ -39,6 +39,11 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 - The planning prompts ask, at the architecture stage, whether the repository is one program or several, write
   `components` into `package.yaml`, and give every backlog item a `Components` line, so a plan with components
   passes `its import`. The backlog templates state the rule.
+- A `typescript` stack (`its new --stack typescript`, or `stack.language: typescript` or `ts`): `its scaffold`
+  writes a TypeScript skeleton on pnpm with Vitest, ESLint, a strict `tsconfig.json` and a committed
+  `pnpm-lock.yaml`. Its commands are `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm typecheck && pnpm lint`,
+  and `pnpm exec vitest run --config vitest.acceptance.config.ts` for the held-out tests. The gate judges its tests
+  by exit code until it reads Vitest's report.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 

@@ -1,0 +1,8 @@
+import { defineConfig } from "vitest/config";
+
+// The held-out acceptance tests, which commands.acceptance runs: `pnpm exec vitest run --config vitest.acceptance.config.ts`.
+export default defineConfig({
+  test: {
+    include: ["${acceptance}/**/*.test.ts"],
+  },
+});
