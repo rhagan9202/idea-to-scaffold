@@ -48,6 +48,15 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   the report checks apply: a passing run with no report, a run where no test ran, a test that fails on the parent
   too, and held-out tests of items that aren't done yet left out. A test file that doesn't load counts as an
   error, not a failure. A project's own `reporters` and `outputFile` settings don't take the report away.
+- The tamper checks cover the TypeScript stack's settings. A change to Vitest's or Playwright's settings is
+  `test_config_changed`, now including `vitest.*.config.*` (the skeleton's `vitest.acceptance.config.ts` among
+  them), `vitest.workspace.*`, `vite.config.*`, a `vitest.setup.*` file and a Playwright global setup. A change to
+  ESLint's settings, to `tsconfig.json` (or `tsconfig.*.json`, `jsconfig.json`), or to the `lint` or `typecheck`
+  script in `package.json` is a new finding, `lint_config_changed`. It warns first, is waived with
+  `its waive --test-changes`, and a new scaffold enforces it, except on the Node stack, whose first items write
+  the lint script. Each of these files is also looked for among the files git ignores. Source that imports
+  `vitest` or `@playwright/test` outside a test file, reads `import.meta.vitest`, or assigns to what a test
+  imported from them is `runner_tampering`.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 

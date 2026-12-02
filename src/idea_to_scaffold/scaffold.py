@@ -21,12 +21,17 @@ from .upgrade import DISTRIBUTION, ITS_REPO, installed_direct_url  # ITS_REPO: w
 from .validate import Report, validate
 
 SCAFFOLD_WARN = {"dependency_added": "enforce it once the lockfile is committed, or the first setup trips it"}
+# The Node skeleton has no lint script: the first items write one, which is honest work this check would refuse.
+NODE_LINT_WARN = "enforce it once package.json has its lint script"
 
 
 def gate_block(pkg: Package) -> str:
     """The `gate:` section a new scaffold appends to package.yaml: every check enforced, except the ones in
-    SCAFFOLD_WARN, and `no_touches` while an open item still has no Touches (validate would fail CI on them)."""
+    SCAFFOLD_WARN, `lint_config_changed` on the Node stack, and `no_touches` while an open item still has no Touches
+    (validate would fail CI on them)."""
     warn = dict(SCAFFOLD_WARN)
+    if stack_name(pkg.language) == "node":
+        warn["lint_config_changed"] = NODE_LINT_WARN
     try:
         bare = [i.id for i in load_backlog(pkg) if i.status in ("todo", "in-progress", "blocked") and not i.touches]
     except BacklogError:
