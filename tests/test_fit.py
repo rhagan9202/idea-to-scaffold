@@ -392,6 +392,8 @@ def test_the_punchcard_plan_reaches_its_first_landed_item(punchcard: Path, tmp_p
     landed = out["landed"][0]
     assert landed["landed"] and landed["id"] == "T-1.1", landed
     assert not any(c["name"] == "acceptance" for c in landed["checks"])  # T-1.2's tests wait for T-1.2
-    assert landed["warnings"] == [], landed["warnings"]
+    # the Node skeleton has no lint script, so writing one is expected of the first item: noted, not refused (R6)
+    assert [(w["kind"], w["file"], w["mode"]) for w in landed["warnings"]] == [
+        ("lint_config_changed", "package.json", "warn")], landed["warnings"]
     assert next(i for i in load_backlog(Package.load(root)) if i.id == "T-1.1").status == "done"
     assert fit_warnings(root) == []  # package.json has the lint script now

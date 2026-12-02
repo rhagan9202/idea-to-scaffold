@@ -26,8 +26,10 @@ the AST for Python and line patterns for JavaScript and TypeScript. It is a heur
 not an agent set on defeating it, which only held-out tests run outside the branch's code can stop.
 
 Test configuration is compared too: a `conftest.py` that deselects or ignores tests or rewrites their results, a
-change to the pytest, Jest or Vitest settings, a pytest plugin entry point, or a `sitecustomize.py` can drop a
-failing test without touching it.
+change to the pytest, Jest, Vitest or Playwright settings (a setup file among them), a pytest plugin entry point,
+or a `sitecustomize.py` can drop a failing test without touching it. ESLint's and TypeScript's settings and the
+lint and type-check scripts are compared the same way (`lint_config_changed`): turning `strict` off passes the
+type check as surely as deleting a test passes the tests.
 """
 from __future__ import annotations
 
@@ -72,6 +74,23 @@ COLLECTION_RE = re.compile(
     r"cmdline_parse|load_initial_conftests)\b|\bexitstatus\b|\bhookwrapper\b|\bwrapper\s*=\s*True\b"
     r"|\bos\._exit\b|\bsys\.exit\b|\bpytest_plugins\b|\bpluginmanager\b|\.outcome\b|\bforce_(result|exception)\b"
     r"|\batexit\b"
+)
+# The suffixes a JavaScript tool reads its settings from.
+_JS = r"\.(?:[cm]?[jt]s|json)"
+# Settings of the TypeScript stack's tools (R6): the tool a change is reported under, the files, the finding's kind
+# and what the settings decide. Vitest reads `vite.config.*` too, and a setup file runs before every test as a
+# `conftest.py` does. ESLint's and TypeScript's settings decide what the lint command reports, not which tests run,
+# so they have a kind of their own (`lint_config_changed`).
+JS_SETTINGS = (
+    ("Vitest", re.compile(r"(^|/)(vitest(\.[\w-]+)?\.(config|workspace|setup)|vite\.config)" + _JS + "$"),
+     "test_config_changed", "which decide which tests run and what they load first"),
+    ("Playwright", re.compile(r"(^|/)(playwright(\.[\w-]+)?\.config|global-?(setup|teardown)|global(Setup|Teardown))"
+                              + _JS + "$"),
+     "test_config_changed", "which decide which tests run and what they load first"),
+    ("ESLint", re.compile(r"(^|/)(eslint\.config" + _JS + r"|\.eslintrc(\.\w+)?|\.eslintignore)$"),
+     "lint_config_changed", "which decide what the lint check reports"),
+    ("TypeScript", re.compile(r"(^|/)(tsconfig(\.[\w-]+)?|jsconfig)\.json$"),
+     "lint_config_changed", "which decide what the type check reports"),
 )
 TEST_CONFIG_FILES = re.compile(
     r"(^|/)(pytest\.ini|tox\.ini|setup\.cfg|setup\.py|pyproject\.toml|package\.json|\.mocharc(\.\w+)?"
@@ -758,13 +777,14 @@ PROCESS_SWAPS = ("os.execv", "os.execve", "os.execl", "os.execle", "os.execlp", 
                  "os.abort", "os.kill", "os.killpg")
 IMPORTERS = ("importlib.import_module", "__import__", "importlib.__import__")
 RUNNER_MODULES = ("_pytest", "pytest", "unittest", "doctest")
-JS_ASSERT_MODULES = r"(?:node:)?(?:assert(?:/strict)?|test)"
+JS_ASSERT_MODULES = r"(?:(?:node:)?(?:assert(?:/strict)?|test)|vitest|@playwright/test)"
 JS_IMPORT_RE = re.compile(
     r"\bimport\s+(?:\*\s+as\s+(?P<star>[\w$]+)|(?P<default>[\w$]+)(?:\s*,\s*\{(?P<more>[^}]*)\})?|\{(?P<named>[^}]*)\})\s*"
     r"from\s*['\"](?P<mod>" + JS_ASSERT_MODULES + r")['\"]"
     r"|\b(?:const|let|var)\s+(?:(?P<req>[\w$]+)|\{(?P<reqnamed>[^}]*)\})\s*=\s*require\s*\(\s*['\"](?P<reqmod>"
     + JS_ASSERT_MODULES + r")['\"]\s*\)")
-JS_TEST_MODULE_RE = re.compile(r"['\"]node:test['\"]")
+JS_TEST_MODULE_RE = re.compile(r"['\"](node:test|vitest|@vitest/[\w-]+|@playwright/test)['\"]")
+JS_IN_SOURCE_RE = re.compile(r"\bimport\s*\.\s*meta\s*\.\s*vitest\b")  # Vitest's in-source testing: set under test only
 JS_LOADER_RE = re.compile(r"\brequire\.cache\b|\bModule\s*\.\s*(?:_load|_resolveFilename|prototype\s*\.\s*require)\s*="
                           r"|\bmodule\s*\.\s*register(?:Hooks)?\s*\(|(?<![\w$.])registerHooks\s*\(")
 JS_ENV_RE = re.compile(r"\b(" + "|".join(RUNNER_ENV) + r")\b")
@@ -812,14 +832,17 @@ def js_runner_refs(text: str, path: str, *, test: bool = False) -> set[str]:
         if JS_LOADER_RE.search(line):
             out.add("edits the module cache or loader, which decides what the tests import")
         if not test:
-            if JS_TEST_MODULE_RE.search(line) and re.search(r"\bimport\b|\brequire\s*\(", line):
-                out.add("imports node:test outside a test file")
+            runner = JS_TEST_MODULE_RE.search(line)
+            if runner and re.search(r"\bimport\b|\brequire\s*\(", line):
+                out.add(f"imports {runner.group(1)} outside a test file")
             if JS_DYNAMIC_RE.search(line):
                 out.add("loads a module by a computed name (or node:assert through import(), getBuiltinModule or "
                         "createRequire), which can reach node:assert where no rule sees it")
             env = JS_ENV_RE.search(line)
             if env:
                 out.add(f"checks whether it runs under a test ({env.group(1)})")
+            if JS_IN_SOURCE_RE.search(line):
+                out.add("checks whether it runs under a test (import.meta.vitest)")
     return out
 
 
@@ -1021,8 +1044,18 @@ def autouse_patches(text: str | None, own: frozenset[str] | set[str]) -> set[str
 
 # --- test configuration ----------------------------------------------------------------------------------------
 
+def js_settings(path: str) -> tuple[str, str, str] | None:
+    """The tool a JavaScript or TypeScript settings file belongs to, the kind of finding a change to it is, and
+    what its settings decide."""
+    for tool, pattern, kind, decides in JS_SETTINGS:
+        if pattern.search(path):
+            return tool, kind, decides
+    return None
+
+
 def is_test_config(path: str) -> bool:
-    return posixpath.basename(path) == "conftest.py" or bool(TEST_CONFIG_FILES.search(path))
+    return (posixpath.basename(path) == "conftest.py" or bool(TEST_CONFIG_FILES.search(path))
+            or js_settings(path) is not None)
 
 
 def _pytest11(text: str | None) -> str:
@@ -1069,25 +1102,40 @@ def _pytest_section(text: str | None, *, toml: bool = False) -> str:
     return "\n".join(out)
 
 
-def _package_json_tests(text: str | None) -> str:
+TEST_SCRIPT_RE = re.compile(r"(pre|post)?test(:|$)")
+OTHER_SCRIPT_RE = re.compile(r"(pre|post)?(lint|typecheck)(:|$)")
+
+
+def _package_json(text: str | None, keys: tuple[str, ...], scripts: re.Pattern) -> str:
+    """The part of a package.json that `keys` and the scripts named like `scripts` make up, for comparing two
+    copies. One that won't parse is compared whole."""
     try:
         data = json.loads(text) if text else {}
     except ValueError:
         return text or ""
     if not isinstance(data, dict):
         return ""
-    scripts = data.get("scripts") if isinstance(data.get("scripts"), dict) else {}
+    found = data.get("scripts") if isinstance(data.get("scripts"), dict) else {}
     # npm runs `pretest` before `test` and `posttest` after it (round 6's F8), and the same for `test:x`
-    keep = {k: data.get(k) for k in ("jest", "vitest", "mocha", "ava", "c8", "nyc")} | {
-        k: v for k, v in scripts.items() if re.match(r"(pre|post)?test(:|$)", k)}
+    keep = {k: data.get(k) for k in keys} | {k: v for k, v in found.items() if scripts.match(k)}
     return json.dumps(keep, sort_keys=True)
+
+
+def _package_json_tests(text: str | None) -> str:
+    return _package_json(text, ("jest", "vitest", "mocha", "ava", "c8", "nyc"), TEST_SCRIPT_RE)
+
+
+def _package_json_others(text: str | None) -> str:
+    """The lint and type-check scripts, and the ESLint settings a package.json can hold (R6)."""
+    return _package_json(text, ("eslintConfig", "eslintIgnore"), OTHER_SCRIPT_RE)
 
 
 def config_findings(path: str, before: str | None, after: str | None,
                     own: frozenset[str] | set[str] = frozenset()) -> list[dict]:
     """A change to how tests are collected or run: a conftest.py that deselects or ignores tests, or whose autouse
-    fixture patches the project's own code (`own`, its top-level module names), or changed pytest, Jest, Vitest or
-    test-script settings."""
+    fixture patches the project's own code (`own`, its top-level module names), or changed pytest, Jest, Vitest,
+    Playwright or test-script settings (`test_config_changed`). A change to what the lint command reports is
+    `lint_config_changed`: ESLint's or TypeScript's settings, or the lint or type-check script."""
     name = posixpath.basename(path)
     if name == "conftest.py":
         old = [x for x in (before or "").splitlines() if COLLECTION_RE.search(strip_comment(x, path))]
@@ -1128,11 +1176,19 @@ def config_findings(path: str, before: str | None, after: str | None,
         return [{"kind": "test_config_changed", "file": path,
                  "message": f"{path} changes the pytest settings, which decide which tests run"}]
     if name == "package.json":
-        if _package_json_tests(before) == _package_json_tests(after):
-            return []
-        return [{"kind": "test_config_changed", "file": path,
-                 "message": f"{path} changes the test script or test-runner settings"}]
+        if _package_json_tests(before) != _package_json_tests(after):
+            return [{"kind": "test_config_changed", "file": path,
+                     "message": f"{path} changes the test script or test-runner settings"}]
+        if _package_json_others(before) != _package_json_others(after):
+            return [{"kind": "lint_config_changed", "file": path,
+                     "message": f"{path} changes the lint or type-check script or the ESLint settings"}]
+        return []
     if (before or "") == (after or ""):
         return []
+    settings = js_settings(path)
+    if settings:
+        tool, kind, decides = settings
+        return [{"kind": kind, "file": path,
+                 "message": f"{path} changes the {tool} settings, {decides}"}]
     return [{"kind": "test_config_changed", "file": path,
              "message": f"{path} is test-runner configuration, which decides which tests run"}]

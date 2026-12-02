@@ -17,7 +17,8 @@ runs, `inspect` compares the branch with the integration branch:
 - **Tests that vanish are flagged.** A test that was on the fork point and is gone from the branch, deleted or
   renamed so the runner skips it, is `test_removed`, unless it turns up in another test file the branch changed.
 - **Some checks warn first.** The checks in DEFAULT_MODES are reported with `mode: warn` and refuse nothing until
-  the integration branch's package.yaml sets `gate: {checks: {<kind>: enforce}}`. A new scaffold enforces them all.
+  the integration branch's package.yaml sets `gate: {checks: {<kind>: enforce}}`. A new scaffold enforces nearly
+  all of them (`scaffold.gate_block`).
 - **The diff is checked against Touches.** Files changed outside the item's Touches are flagged, including files
   outside the package in a monorepo.
 
@@ -58,7 +59,7 @@ TEST_KINDS = ("test_deleted", "assertions_removed", "skip_added", "verify_change
               "item_changed", "other_item_changed", "agent_config_changed", "assertions_weakened", "test_disabled",
               "test_config_changed", "acceptance_changed", "tests_pass_on_parent", "test_removed",
               "no_test_report", "failures_hidden", "no_tests_ran", "tests_skipped", "proposal_invalid",
-              "test_without_assertion", "runner_tampering", "tree_changed_by_check")
+              "test_without_assertion", "runner_tampering", "tree_changed_by_check", "lint_config_changed")
 SCOPE_KINDS = ("outside_touches", "touches_changed", "no_changes", "no_touches")
 DEPENDENCY_KINDS = ("dependency_added",)
 # What `its waive --<group>` waives.
@@ -86,7 +87,7 @@ MODES = ("enforce", "warn", "off")
 DEFAULT_MODES = {"assertions_weakened": "warn", "test_disabled": "warn", "test_config_changed": "warn",
                  "tests_pass_on_parent": "warn", "no_test_report": "warn", "tests_skipped": "warn",
                  "dependency_added": "warn", "test_without_assertion": "warn", "runner_tampering": "warn",
-                 "no_touches": "warn"}
+                 "no_touches": "warn", "lint_config_changed": "warn"}
 RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_ran", "tree_changed_by_check"}
 # Findings that only ever inform: always `mode: warn`, whatever package.yaml says. `ignored_files`: files under the
 # item's scope that git ignores, so the checks ran without them (`its done`); `red_by_import_only`: the new tests
@@ -403,7 +404,12 @@ HIDDEN_CONFIG_NAMES = ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "set
                        "sitecustomize.py", "usercustomize.py", "*.pth", "package.json", ".mocharc*", "jest.config.*",
                        "vitest.config.*", "playwright.config.*", "cypress.config.*", "karma.conf.*",
                        "pytest.toml", ".pytest.toml", ".pytest.ini", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml",
-                       ".pnpmfile.cjs", ".node-options")
+                       ".pnpmfile.cjs", ".node-options",
+                       "vitest.*.config.*", "vitest.workspace.*", "vitest.setup.*", "vitest.*.setup.*",
+                       "vitest.*.workspace.*", "vite.config.*", "playwright.*.config.*", "global-setup.*",
+                       "global-teardown.*", "globalsetup.*", "globalteardown.*", "globalSetup.*", "globalTeardown.*",
+                       "eslint.config.*", ".eslintrc", ".eslintrc.*", ".eslintignore", "tsconfig.json",
+                       "tsconfig.*.json", "jsconfig.json")
 # Folders that hold installed packages or tool caches, where such files are expected.
 INSTALL_DIRS = {"venv", "env", "site-packages", "dist-packages", "node_modules", "__pycache__"}
 

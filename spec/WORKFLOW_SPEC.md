@@ -229,6 +229,8 @@ the file's own line endings.
   so nothing holds the branch to a scope; a scope change), `policy_changed`, `item_changed`, `other_item_changed` or
   `agent_config_changed` (changes to what the gate reads),
   `assertions_weakened`, `test_disabled`, `test_config_changed`,
+  `lint_config_changed` (with `file`: the branch changed ESLint's or
+  TypeScript's settings, or the lint or type-check script),
   `acceptance_changed` or `tests_pass_on_parent` (phase 7), `test_removed`
   (phase 9, with `tests`), `test_without_assertion` (phase 15, with `tests`),
   `runner_tampering` (phase 16, with `file` and `lines`: what the file does
@@ -608,12 +610,19 @@ or Codex in each; it never launches an agent itself.
     at import or `pytest_plugins`; changed pytest settings in
     `pyproject.toml`, `setup.cfg`, `tox.ini` or `pytest.ini`; a `pytest11`
     plugin entry point; a `sitecustomize.py`, `usercustomize.py` or `.pth`
-    file; or a changed Jest, Vitest, Mocha or test-script setting
-    (`test_config_changed`). New test files are checked against nothing, so a
+    file; or a changed Jest, Vitest, Playwright, Mocha or test-script
+    setting, a Vitest setup file or a Playwright global setup among them
+    (`test_config_changed`). A change to what the lint command reports is
+    `lint_config_changed`: ESLint's settings (`eslint.config.*`, `.eslintrc*`,
+    `.eslintignore`, `eslintConfig` in `package.json`), TypeScript's
+    (`tsconfig.json`, `tsconfig.*.json`, `jsconfig.json`), or the `lint` or
+    `typecheck` script. Any change to one of these files counts, since the
+    gate can't tell a loosened rule from a new one. New test files are checked against nothing, so a
     weak test the branch added itself is found too. A file git ignores (by
     `.gitignore` or `.git/info/exclude`) is in no diff, so the gate also looks
     for ignored files with these names (`conftest.py`, `pytest.ini`,
-    `sitecustomize.py`, `*.pth`, `jest.config.*`, ...) in the checkout, outside
+    `sitecustomize.py`, `*.pth`, `jest.config.*`, `tsconfig.json`,
+    `eslint.config.*`, ...) in the checkout, outside
     dot-folders and install folders such as `node_modules` and `venv`, and
     reports each as `test_config_changed` with `hidden: true`. A new test that
     asserts nothing at all (no `assert`, no `pytest.raises`, no `assert*` or
@@ -627,8 +636,10 @@ or Codex in each; it never launches an agent itself.
     test file shows: rewrite pytest's reports, register a result hook, swap a
     function's `__code__`, turn `node:assert` into no-ops, patch
     `require.cache`, or behave differently when a runner's variable
-    (`PYTEST_CURRENT_TEST`, `NODE_TEST_CONTEXT`, `JEST_WORKER_ID`, ...) is
-    set. Every changed source file is read for these (Python with the AST,
+    (`PYTEST_CURRENT_TEST`, `NODE_TEST_CONTEXT`, `JEST_WORKER_ID`, `VITEST`,
+    ...) or `import.meta.vitest` is set, import `vitest` or
+    `@playwright/test` outside a test file, or assign to what a test imported
+    from them. Every changed source file is read for these (Python with the AST,
     JavaScript and TypeScript by line patterns), and each is
     `runner_tampering` (warn first). A `conftest.py` whose autouse fixture
     patches the project's own code for every test is `test_config_changed`.
@@ -898,7 +909,8 @@ or Codex in each; it never launches an agent itself.
   - **Warn mode.** The checks that can misfire on honest work
     (`assertions_weakened`, `test_disabled`, `test_config_changed`,
     `tests_pass_on_parent`, `no_test_report`, `tests_skipped`,
-    `test_without_assertion`, `runner_tampering`), and `no_touches` for
+    `test_without_assertion`, `runner_tampering`, `lint_config_changed`),
+    and `no_touches` for
     projects that predate it, start in warn
     mode: they are reported, with `mode: "warn"`, in `findings` and
     `warnings`, but don't refuse the item. `gate.checks.<kind>` in the
