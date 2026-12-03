@@ -344,14 +344,35 @@ def test_r12_detach_leaves_a_child_in_a_session_of_its_own_with_no_output(monkey
                      ("close", 99)]
 
 
+def _processes_with(mark: str, socket_path: str) -> list[int]:
+    """The processes started from the text that carries `mark`, or told about `socket_path`: read from /proc where
+    there is one (the program's text and its variables, whole), else from `ps`."""
+    import subprocess
+    found: list[int] = []
+    proc = Path("/proc")
+    if (proc / "self" / "cmdline").exists():
+        for entry in proc.iterdir():
+            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+                continue
+            for name, needle in (("cmdline", mark), ("environ", socket_path)):
+                try:
+                    if needle.encode() in (entry / name).read_bytes():
+                        found.append(int(entry.name))
+                        break
+                except OSError:
+                    continue
+        return found
+    listing = subprocess.run(["ps", "-ww", "-eo", "pid,args"], capture_output=True, text=True).stdout
+    return [int(line.split()[0]) for line in listing.splitlines() if mark in line]
+
+
 def test_r12_run_as_a_program_it_opens_the_port_and_returns_while_a_process_keeps_serving(echo, tmp_path):
     """The file's own text, run the way the sandbox runs it: `python -I -c`."""
     import signal
     import subprocess
     import uuid
     port = _free_port()
-    # A mark at the start of the program's text, so the process left behind can be found and ended (`ps` may show
-    # only the start of a long argument).
+    # A mark at the start of the program's text, so the process left behind can be found and ended.
     mark = f"its-test-{uuid.uuid4().hex}"
     source = f"# {mark}\n" + Path(relay.__file__).read_text(encoding="utf-8")
     with relay.Bridge([echo.port]) as bridge:
@@ -361,11 +382,12 @@ def test_r12_run_as_a_program_it_opens_the_port_and_returns_while_a_process_keep
         try:
             assert _ask(relay.to_tcp("127.0.0.1", port), b"from a program") == b"echo:from a program"
         finally:
-            listing = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
-            left = [int(line.split()[0]) for line in listing.splitlines() if mark in line]
+            left = _processes_with(mark, bridge.routes[0][1])
+            seen = subprocess.run(["ps", "-ww", "-eo", "pid,ppid,user,args"], capture_output=True, text=True).stdout
             for pid in left:
                 os.kill(pid, signal.SIGKILL)
-        assert len(left) == 1  # one process kept serving after the program returned
+        # one process kept serving after the program returned
+        assert len(left) == 1, [line[:150] for line in seen.splitlines() if "python" in line.lower()]
     bad = subprocess.run([sys.executable, "-I", "-c", source], env={**os.environ, relay.VARIABLE: "x"}, timeout=30)
     assert bad.returncode == 2
 
