@@ -45,6 +45,12 @@ def component_variables(base: Mapping[str, str], component: Component) -> dict[s
             "runtime_nodot": runtime.replace(".", ""), "acceptance": ACCEPTANCE}
 
 
+def component_readme(base: Mapping[str, str], component: Component) -> str:
+    """A component's README.md: its skeleton has none (the repository's is at the root), and the Python skeleton's
+    pyproject.toml names one, so its build fails without it."""
+    return f"# {base['slug']}-{component.name}\n\nThe `{component.name}` component of {base['name']}.\n"
+
+
 def skeleton_files(files: Iterable[str]) -> list[str]:
     """The files of a skeleton (paths from its folder) that a component gets: all but the repository-wide ones."""
     return [rel for rel in files if not rel.startswith(ROOT_ONLY[0]) and rel != ROOT_ONLY[1]]

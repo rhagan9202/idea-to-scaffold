@@ -258,6 +258,16 @@ def skeleton(language: object, framework: object = "") -> str:
     return name
 
 
+# A skeleton's lockfile that holds only for one runtime (the file's name in the skeleton: the runtime it was locked
+# for). uv's lockfile records `requires-python`, and uv refuses it when pyproject.toml asks for another.
+LOCK_RUNTIMES = {"uv.lock.tmpl": "3.12"}
+
+
+def lock_fits(name: str, runtime: str) -> bool:
+    """Whether the skeleton file `name` can be written for `runtime`: any file but a lockfile made for another."""
+    return name not in LOCK_RUNTIMES or LOCK_RUNTIMES[name] == runtime.strip()
+
+
 def stack_commands(language: object, acceptance: str = "tests/acceptance") -> dict[str, str]:
     """The commands the stack's skeleton works with, or {} for a stack with no skeleton."""
     commands = STACK_COMMANDS.get(stack_name(language), {})

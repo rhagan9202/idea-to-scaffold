@@ -10,6 +10,12 @@ for `stack.language: typescript` with `stack.framework: react`.
   `runtime`, `runtime_nodot`, `cmd_setup`, `cmd_test`, `cmd_lint`, `cmd_run`.
 - A path segment named `__module__` is renamed to the module name, and a trailing `.tmpl` is dropped
   (use it for files like `pyproject.toml` that tools would otherwise try to parse).
+- `python/` ships `uv.lock.tmpl`, so `uv sync --locked` works on a fresh scaffold. Its only placeholder is the
+  project's name. It is locked for Python 3.12 (`stacks.LOCK_RUNTIMES`): a scaffold with another `stack.runtime`
+  gets no lockfile and a warning to run `uv lock`. When `pyproject.toml.tmpl`'s dependencies change, run `uv lock`
+  in a scaffold and copy `uv.lock` back with the project's name replaced by `${slug}` (the unit tests hold the two
+  to the same requirements).
+- A component also gets a short `README.md`: the Python skeleton's `pyproject.toml` names one.
 - Add a new stack by adding a folder here. A `stack.language` of `javascript` or `js` uses `node/`.
 - `typescript/` is TypeScript on pnpm: Vitest (`pnpm test`), ESLint (`pnpm lint`) and `tsc --noEmit`
   (`pnpm typecheck`), with `pnpm-lock.yaml` shipped so `pnpm install --frozen-lockfile` works on a fresh scaffold.

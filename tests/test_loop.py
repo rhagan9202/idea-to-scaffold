@@ -307,7 +307,8 @@ def test_release_doesnt_count_setup_output_as_work(repo: Path, capsys):  # noqa:
 def test_no_setup_skips_it(repo: Path, capsys):  # noqa: F811
     set_setup(repo, "open('uv.lock', 'w').write('version = 1\\n')")
     code, out = run_json(capsys, "start", "T-2.1", str(repo), "--worktree", "--no-setup")
-    assert code == 0 and out["setup"] is None and not (Path(out["claim"]["worktree"]) / "uv.lock").exists()
+    assert code == 0 and out["setup"] is None
+    assert (Path(out["claim"]["worktree"]) / "uv.lock").read_text() == (repo / "uv.lock").read_text() != "version = 1\n"
 
 
 @pytest.mark.parametrize("profile", ["package", "lite"])
