@@ -509,7 +509,10 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
             return {"name": check.name, "command": check.command, "passed": True, "exit_code": 0, "output": "",
                     "skipped": "no held-out test of an item done there"}
         with judge.for_tree(tree, here, policy.check_tree, [folder], lead=lead, sandbox_mode=policy.sandbox,
-                            network=policy.sandbox_network) as runner:
+                            network=policy.sandbox_network) as runner, \
+                pipeline.started_services(Package.load(here), policy, here, tree, True) as started:
+            if isinstance(started, dict):  # no containers, so nothing shows whether the check fails there
+                return None
             runner.box = box
             if policy.commands.get("setup"):
                 setup = runner.setup(policy.commands["setup"], policy.run)

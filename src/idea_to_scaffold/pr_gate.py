@@ -343,6 +343,8 @@ def _run(pkg: Package, ident: str, inspection: gate.Inspection, base: str, head:
         out["held_out_failed"] = outcome["held_out_failed"]
     if outcome.get("components"):
         out["components"] = outcome["components"]
+    if outcome.get("services"):
+        out["services"] = outcome["services"]
     return out
 
 

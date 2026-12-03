@@ -613,6 +613,8 @@ def gate(out: Outcome, args: Namespace) -> None:
         print(f"  {finding['kind']}: {finding['message']}")
     if p.get("components"):
         print(f"  {_components(p['components'])}")
+    if p.get("services"):
+        print(f"  containers: {', '.join(s['service'] for s in p['services'])} started for the checks, removed after")
     for check in p["checks"]:
         print(f"  {'ok' if check['passed'] else 'failed'}: {check['name']}: {check['command']}")
         if not check["passed"] and check.get("output"):
