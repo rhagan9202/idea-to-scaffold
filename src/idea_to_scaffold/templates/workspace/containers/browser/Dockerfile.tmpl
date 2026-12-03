@@ -1,0 +1,10 @@
+# The browser the end-to-end tests drive (written by its scaffold): Playwright's image of the browsers, pinned to
+# a version and its digest, with Playwright itself installed from the lockfile beside this file. A test's
+# Playwright must be the same version (${playwright_version}): a client of another release is refused.
+FROM ${browser_image}
+WORKDIR /opt/browser
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts && npm cache clean --force
+USER pwuser
+EXPOSE 3000
+CMD ["node_modules/.bin/playwright", "run-server", "--port", "3000", "--host", "0.0.0.0"]

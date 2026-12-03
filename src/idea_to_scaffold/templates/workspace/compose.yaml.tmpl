@@ -1,0 +1,35 @@
+# The containers this repository runs beside its own code (written by its scaffold).
+#
+#   docker compose up -d --wait                  the database
+#   docker compose --profile e2e up -d --wait    the database and the browser the end-to-end tests drive
+#   docker compose --profile e2e down -v         stop them and drop the database's data
+#
+# Each image is pinned to a version and to that version's digest. The ports are open to this machine only; set
+# DB_PORT or BROWSER_PORT to move one (0 takes any free port: `docker compose port db 5432` prints it).
+name: ${slug}
+services:
+  db:
+    image: ${postgres_image}
+    environment:  # for the demo and the tests on this machine: not a secret, and not for a deployment
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+  browser:
+    # Playwright's server, in Playwright's image of the browsers: tests connect to ws://127.0.0.1:3000/
+    profiles: [e2e]
+    build: ./containers/browser
+    init: true
+    ports:
+      - "127.0.0.1:${BROWSER_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3000).on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
+      interval: 1s
+      timeout: 3s
+      retries: 60

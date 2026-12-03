@@ -85,6 +85,10 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   checked end to end with the real tools: an item that changes both components goes through `its start`,
   `its done` and `its land`. In a package with components, `AGENTS.md` and `HANDOFF.md` no longer list a
   top-level command that is `true`.
+- A scaffold with components gets `compose.yaml`: Postgres, and under the `e2e` profile a browser for
+  end-to-end tests (Playwright's server in Playwright's image of the browsers). Both images are pinned to a
+  version and its digest, Playwright itself is installed from a lockfile, each service has a health check, and
+  the ports are open to the local machine only. `docker compose up -d --wait` starts the database.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 

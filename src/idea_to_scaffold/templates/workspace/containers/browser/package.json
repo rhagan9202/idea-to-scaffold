@@ -1,0 +1,8 @@
+{
+  "name": "browser",
+  "private": true,
+  "description": "Playwright, at the version of the browser image: the server the end-to-end tests connect to.",
+  "dependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}
