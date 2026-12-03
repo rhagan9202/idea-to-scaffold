@@ -154,6 +154,9 @@ gate:                              # optional; the done gate's settings (workflo
   check_tree: scratch              # scratch (default): land's and gate's checks run in a copy with a repository of its own; worktree: in the merge worktree
   sandbox: auto                    # auto (default): checks run sandboxed where that works (Linux), else without; require: fail where it doesn't; off
   sandbox_network: false           # true lets sandboxed checks reach the network (setup always can)
+  services:                        # optional; the containers a gate run starts (a database), from a compose file
+    compose: compose.yaml          #   the compose file, from the repository root (this is the default)
+    start: [db]                    #   the compose services to start and wait for
   require_review: false            # true: `its land` needs an approving `its review` of what it merges (workflow spec section 17)
   max_unreviewed: 3                # optional; `next` and `start` warn once this many finished items wait for the lead
   max_attempts: 2                  # tries an item gets before `its brief --retry` refuses (default 2)
