@@ -67,6 +67,7 @@ jobs:
         with:
           node-version: "22"
       - run: corepack enable
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
       # The gate's sandbox needs unprivileged user namespaces, which Ubuntu 24.04 restricts: the React skeleton's
       # component tests are run inside it, with no network.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

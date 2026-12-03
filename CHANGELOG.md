@@ -68,6 +68,10 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   lockfile per component. A component can name its `framework`; `react` on a `typescript` component chooses the
   React skeleton. A components package no longer gets a skeleton at its root, and its held-out tests aren't set
   up as an oracle, since there is no one program to drive.
+- The Python skeleton ships its `uv.lock`, at the root and in a python component, so `uv sync --locked` works on
+  a fresh scaffold and every lockfile is committed from the first commit. It is locked for Python 3.12: a scaffold
+  with another `stack.runtime` gets no lockfile and a warning to run `uv lock`. Each component also gets a short
+  `README.md`, which the Python skeleton's build needs.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 

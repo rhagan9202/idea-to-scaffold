@@ -17,7 +17,7 @@ from .components import Component
 from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
 from .linker import link_package
 from .package import GENERATED_MARKER, Package, parse_front_matter, templates_dir
-from .stacks import node_test_files, oracle_commands, skeleton, stack_name
+from .stacks import LOCK_RUNTIMES, lock_fits, node_test_files, oracle_commands, skeleton, stack_name
 from .upgrade import DISTRIBUTION, ITS_REPO, installed_direct_url  # ITS_REPO: where scaffolded CI installs `its` from
 from .validate import Report, validate
 
@@ -208,6 +208,10 @@ def _render_tree(source: Path, files: list[str], prefix: str, variables: dict[st
         rel = name.replace("__module__", variables["module"])
         if rel.endswith(".tmpl"):
             rel = rel[: -len(".tmpl")]
+        if not lock_fits(name, variables["runtime"]):
+            warnings.append(f"the skeleton's {rel} is for Python {LOCK_RUNTIMES[name]} and stack.runtime is "
+                            f"{variables['runtime'].strip()}, so no lockfile was written: run uv lock and commit {rel}")
+            continue
         text = (source / name).read_text(encoding="utf-8")
         if "${its_source}" in text:
             warnings.extend(w for w in pin_warnings if w not in warnings)  # only when CI installs its
@@ -251,6 +255,7 @@ def _render_components(components: list[Component], variables: dict[str, str], r
         stack = templates_dir() / "stacks" / skeleton(component.language, component.framework)
         _render_tree(stack, workspace.skeleton_files(_files(stack)), component.path + "/",
                      workspace.component_variables(variables, component), root, written, warnings, pin_warnings)
+        _write(root, f"{component.path}/README.md", workspace.component_readme(variables, component), written)
 
 
 def _protect(root: Path) -> list[str]:

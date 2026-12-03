@@ -21,7 +21,7 @@ WEB = '  web: {path: apps/web, language: typescript, framework: react, commands:
       '--frozen-lockfile", test: "pnpm test", lint: "pnpm lint", typecheck: "pnpm typecheck"}}\n'
 API = '  api: {path: apps/api, language: python, commands: {setup: "uv sync", test: "uv run pytest", ' \
       'lint: "uv run ruff check ."}}\n'
-REACT = ["eslint.config.js", "index.html", "package.json", "pnpm-lock.yaml", "src/App.tsx", "src/main.tsx",
+REACT = ["README.md", "eslint.config.js", "index.html", "package.json", "pnpm-lock.yaml", "src/App.tsx", "src/main.tsx",
          "tests/App.test.tsx", "tsconfig.json", "vite.config.ts", "vitest.acceptance.config.ts", "vitest.config.ts",
          "vitest.setup.ts"]
 ROOT = [".github/workflows/ci.yml", ".github/workflows/its-gate.yml", ".gitignore", "AGENTS.md", "HANDOFF.md",
@@ -57,8 +57,8 @@ def test_r2_each_component_gets_its_skeleton_in_its_own_folder(plan, tmp_path):
     root = result.path
     assert not [w for w in result.warnings if "skeleton" in w], result.warnings
     assert _files(root, "apps/web") == REACT
-    assert _files(root, "apps/api") == ["pyproject.toml", "src/streak_api/__init__.py", "src/streak_api/__main__.py",
-                                        "tests/test_smoke.py"]
+    assert _files(root, "apps/api") == ["README.md", "pyproject.toml", "src/streak_api/__init__.py",
+                                        "src/streak_api/__main__.py", "tests/test_smoke.py", "uv.lock"]
     for rel in ROOT:
         assert (root / rel).is_file(), rel
     assert not list(root.rglob("*.tmpl"))

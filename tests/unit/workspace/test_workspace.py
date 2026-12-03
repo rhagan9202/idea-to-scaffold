@@ -7,7 +7,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from idea_to_scaffold.components import Component, parse_components
-from idea_to_scaffold.workspace import RUNTIMES, component_variables, pnpm_workspace, skeleton_files
+from idea_to_scaffold.workspace import RUNTIMES, component_readme, component_variables, pnpm_workspace, skeleton_files
 
 WEB = Component("web", "apps/web", "typescript", {"test": "pnpm test"}, "react")
 API = Component("api", "apps/api", "python", {"test": "uv run pytest"})
@@ -117,3 +117,9 @@ def test_r2_a_component_gets_its_skeleton_without_the_repository_wide_files():
 
 def test_r2_no_files_is_no_files():
     assert skeleton_files([]) == []
+
+
+def test_r2_a_components_readme_names_it_and_the_project():
+    base = {"slug": "streak", "name": "Streak"}
+    assert component_readme(base, API) == "# streak-api\n\nThe `api` component of Streak.\n"
+    assert component_readme(base, LIB) == "# streak-shared-types\n\nThe `shared-types` component of Streak.\n"
