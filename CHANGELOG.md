@@ -76,6 +76,9 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   test in its folder, as named steps, and `AGENTS.md` and `HANDOFF.md` list each component's commands under its
   name and folder. A component's held-out command is in neither. One fix on the way: a command YAML would read as
   something other than text (`0`, `yes`, a date) is now quoted in the CI workflow.
+- `its start --worktree` sets up the components an item names: after the package's own setup, each component's
+  `setup` runs in its folder. The result lists every step (`setup.steps`), a failed one is reported without
+  stopping the rest, and the lockfiles they write are let through by the gate as before.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 
