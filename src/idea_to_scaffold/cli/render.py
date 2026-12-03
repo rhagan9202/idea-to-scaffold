@@ -270,6 +270,11 @@ def next_(out: Outcome, args: Namespace) -> None:
         print(f"next: its start {p['item']['id']}")
 
 
+def _setup_step(name: str, folder: str) -> tuple[str, str]:
+    """A setup step as (what ran, where): the package's in the worktree, a component's in its folder."""
+    return name, f"in {folder}/" if folder else "in the worktree"
+
+
 def start(out: Outcome, args: Namespace) -> None:
     p = out.payload
     item, claim = p["item"], p["claim"]
@@ -281,13 +286,16 @@ def start(out: Outcome, args: Namespace) -> None:
         elif p.get("push_error"):
             print(f"  warning: the claim is only local; pushing it failed: {p['push_error']}")
         setup = p.get("setup")
-        if setup and setup["passed"]:
-            wrote = f"; it wrote {', '.join(setup['lockfiles'])}, which done lets through" if setup["lockfiles"] else ""
-            print(f"  ran setup in the worktree: {setup['command']}{wrote}")
-        elif setup:
-            print(f"  warning: setup failed in the worktree (exit {setup['exit_code']}): {setup['command']}")
-            for line in (setup.get("output") or "").splitlines()[-5:]:
-                print(f"    {line}")
+        for step in (setup or {}).get("steps") or ([setup] if setup else []):
+            what, where = _setup_step(step["name"], step.get("folder", ""))
+            if step["passed"]:
+                print(f"  ran {what} {where}: {step['command']}")
+            else:
+                print(f"  warning: {what} failed {where} (exit {step['exit_code']}): {step['command']}")
+                for line in (step.get("output") or "").splitlines()[-5:]:
+                    print(f"    {line}")
+        if setup and setup["lockfiles"]:
+            print(f"  it wrote {', '.join(setup['lockfiles'])}, which done lets through")
         for w in p.get("warnings", []):
             print(f"  warning: {w['message']}")
         print("start an agent on it:")

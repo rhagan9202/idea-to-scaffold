@@ -6,6 +6,7 @@ import contextlib
 import os
 import shlex
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import claims as cl
@@ -22,6 +23,7 @@ from .checks import (
     Check,
     run_check,
 )
+from .components import Component, component_checks, named
 from .contract import (
     EXIT_BLOCKED,
     EXIT_COMPLETE,
@@ -30,6 +32,7 @@ from .contract import (
     SCHEMA,
     WorkError,
 )
+from .judge import no_folder
 from .locking import holding_lock
 from .mirror import refresh_mirror
 from .package import Package, PackageError
@@ -64,13 +67,15 @@ def _commands(pkg: Package, ident: str, worktree: str | None) -> dict:
 
 
 def start(pkg: Package, ident: str | None, *, setup: bool = True, **kwargs) -> dict:
-    """`_begin`, recorded in the run ledger. A new worktree then gets the setup command (`commands.setup`), as the
+    """`_begin`, recorded in the run ledger. A new worktree then gets the setup commands (`commands.setup`, and
+    the setup of each component the item names), as the
     lead and before any agent runs in it, unless `setup` is False (`--no-setup`); a failed setup is reported, and
     the claim is kept."""
     payload = _begin(pkg, ident, **kwargs)
     claim = payload.get("claim") or {}
     if claim.get("worktree") and not payload.get("claim_held_here"):
-        payload["setup"] = run_setup(pkg, payload["id"], Path(claim["worktree"])) if setup else None
+        payload["setup"] = run_setup(pkg, payload["id"], Path(claim["worktree"]),
+                                     (payload.get("item") or {}).get("components") or ()) if setup else None
     elif not claim and cl.in_git(pkg.root):
         record_setup_output(pkg, payload["id"], cl.toplevel(pkg.root))  # the plain flow: setup ran here already
     if not payload.get("claim_held_here"):
@@ -86,10 +91,29 @@ def start(pkg: Package, ident: str | None, *, setup: bool = True, **kwargs) -> d
     return payload
 
 
-def run_setup(pkg: Package, ident: str, worktree: Path) -> dict | None:
-    """Run the integration branch's setup command in a new claim worktree, then record the lockfiles it wrote
-    (`claims.record_setup`), so the gate doesn't take them for the agent's dependency changes. None when there is
-    nothing to run (a planning package, or no setup command)."""
+def setup_checks(command: str, item_components: Sequence[str], components: Sequence[Component]) -> list[Check]:
+    """The setup commands a new worktree gets for an item: the package's own, then the setup of each component the
+    item names, in its folder (of every component, when the item names none that is declared). A command that
+    isn't set or is `true` is left out."""
+    chosen = named(item_components, components)
+    if not chosen.components:
+        chosen = named([component.name for component in components], components)
+    own = [Check("setup", command.strip())] if command.strip() not in ("", "true") else []
+    return own + [Check(each.label, each.command, each.path) for each in component_checks(chosen, "setup")]
+
+
+def setup_summary(steps: list[dict]) -> dict:
+    """One result for the setup commands that ran (`steps`, at least one): the first that failed, or the first
+    when all passed, under the name `setup`, with every step listed."""
+    shown = next((step for step in steps if not step["passed"]), steps[0])
+    return {**shown, "name": "setup", "steps": steps}
+
+
+def run_setup(pkg: Package, ident: str, worktree: Path, item_components: Sequence[str] = ()) -> dict | None:
+    """Run the integration branch's setup commands in a new claim worktree (`setup_checks`: the package's, then
+    the named components', each in its folder; one that fails doesn't stop the rest), then record the lockfiles they
+    wrote (`claims.record_setup`), so the gate doesn't take them for the agent's dependency changes. None when
+    there is nothing to run (a planning package, or no setup command)."""
     if not pkg.repo_layout:
         return None
     rel = pkg.root.resolve().relative_to(cl.toplevel(pkg.root).resolve())
@@ -97,11 +121,16 @@ def run_setup(pkg: Package, ident: str, worktree: Path) -> dict | None:
         here = Package.find(worktree / rel)
     except PackageError:
         return None
-    command = (here.commands.get("setup") or "").strip()
-    if not command or command == "true":
+    policy = gate.Policy.of(here.manifest, "worktree")
+    plan = setup_checks(here.commands.get("setup") or "", item_components, policy.components)
+    if not plan:
         return None
-    settings = gate.Policy.of(here.manifest, "worktree").run
-    result = run_check(Check("setup", command), here.root, settings)
+    steps = []
+    for check in plan:
+        where = here.root / check.folder
+        done = run_check(check, where, policy.run) if where.is_dir() else no_folder(check)
+        steps.append({**done, "folder": check.folder} if check.folder else done)
+    result = setup_summary(steps)
     result["lockfiles"] = sorted(record_setup_output(pkg, ident, worktree))
     return result
 
