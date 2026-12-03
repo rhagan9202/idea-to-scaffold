@@ -308,12 +308,13 @@ def test_r12_the_runner_gives_the_exit_code_and_everything_printed(tmp_path):
     import sys
 
     from idea_to_scaffold.services import run_process
-    code = ("import os, sys; print(os.getcwd()); print(os.environ['WHO']); "
-            "print('to stderr', file=sys.stderr); print(repr(sys.stdin.read())); sys.exit(3)")
+    # Each line is flushed as it is printed: a pipe buffers stdout but not stderr, so the order would vary otherwise.
+    code = ("import os, sys; print(os.getcwd(), flush=True); print(os.environ['WHO'], flush=True); "
+            "print('to stderr', file=sys.stderr, flush=True); print(repr(sys.stdin.read())); sys.exit(3)")
     exit_code, output = run_process([sys.executable, "-c", code], tmp_path, {**os.environ, "WHO": "the lead"}, 60)
     lines = output.splitlines()
     assert exit_code == 3 and Path(lines[0]).resolve() == tmp_path.resolve()
-    assert lines[1] == "the lead" and "to stderr" in lines and lines[-1] == "''"  # nothing to read: it can't wait for input
+    assert lines[1] == "the lead" and lines[2] == "to stderr" and lines[-1] == "''"  # nothing to read: it can't wait for input
 
 
 def test_r12_the_runner_raises_for_a_missing_program_and_a_slow_one(tmp_path):
