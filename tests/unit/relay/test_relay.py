@@ -350,8 +350,10 @@ def test_r12_run_as_a_program_it_opens_the_port_and_returns_while_a_process_keep
     import subprocess
     import uuid
     port = _free_port()
-    mark = f"its-test-{uuid.uuid4().hex}"  # in the program's text, so the process left behind can be found and ended
-    source = Path(relay.__file__).read_text(encoding="utf-8") + f"\n# {mark}\n"
+    # A mark at the start of the program's text, so the process left behind can be found and ended (`ps` may show
+    # only the start of a long argument).
+    mark = f"its-test-{uuid.uuid4().hex}"
+    source = f"# {mark}\n" + Path(relay.__file__).read_text(encoding="utf-8")
     with relay.Bridge([echo.port]) as bridge:
         env = {**os.environ, relay.VARIABLE: json.dumps([[port, bridge.routes[0][1]]])}
         done = subprocess.run([sys.executable, "-I", "-c", source], env=env, capture_output=True, timeout=30)
