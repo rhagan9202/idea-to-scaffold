@@ -99,13 +99,23 @@ LITE_DROPPED = ["planning/02-features.md", "planning/04-architecture.md", "plann
                 "planning/06-project-plan.md"]
 
 
-STACKS = ("python", "node", "typescript", "react")  # what `its new --stack` can fill in: the stacks `its scaffold` has a skeleton for
+# What `its new --stack` can fill in: the stacks `its scaffold` has a skeleton for, and `fullstack`, a repository
+# of components (FULLSTACK), each with a skeleton of its own.
+STACKS = ("python", "node", "typescript", "react", "fullstack")
 # The template's stack lines for each stack but python, which the template has already.
 STACK_FIELDS = {"node": {"language": "node", "runtime": "22", "package_manager": "npm", "test": "node:test",
                          "lint": ""},
                 "typescript": {"language": "typescript", "runtime": "22", "package_manager": "pnpm", "test": "vitest",
                                "lint": "eslint"}}
 STACK_FIELDS["react"] = {**STACK_FIELDS["typescript"], "framework": "react"}  # TypeScript, with the React skeleton
+# `its new --stack fullstack`: the components, as (name, folder, language, framework), and the package's own stack
+# lines, which name both languages (no skeleton is chosen by them: each component's language chooses its own).
+FULLSTACK = (("web", "apps/web", "typescript", "react"), ("api", "apps/api", "python", ""))
+STACK_FIELDS["fullstack"] = {"language": "typescript, python", "runtime": "22, 3.12", "framework": "react",
+                             "package_manager": "pnpm, uv", "test": "vitest, pytest", "lint": "eslint, ruff"}
+FULLSTACK_COMMANDS = ('  setup: "true"   # each component has its own commands, under components\n'
+                      '  test: "true"\n  lint: "true"\n  run: ""')
+COMPONENT_COMMANDS = ("setup", "test", "lint")  # a component's held-out tests have no command yet
 COMMAND_NOTES = {
     ("node", "test"): "the skeleton's test script leaves the held-out folder out",
     ("node", "lint"): "the node skeleton has no linter: the item that adds one sets this (npm run lint)",
@@ -129,6 +139,9 @@ def new_package(dest: Path, profile: str = "lite", stack: str = "python") -> Non
         shutil.copytree(lite_overlay_dir(), dest, dirs_exist_ok=True)
     if stack in STACK_FIELDS:
         _fill_stack(dest / "package.yaml", stack)
+    if stack == "fullstack":
+        backlog = dest / "planning/07-backlog.md"
+        backlog.write_text(fullstack_backlog(backlog.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
 
 
 def _fill_stack(manifest: Path, stack: str) -> None:
@@ -138,12 +151,38 @@ def _fill_stack(manifest: Path, stack: str) -> None:
         text = re.sub(rf'(?m)^(  {key}: )"[^"\n]*"', lambda m, v=value: f'{m.group(1)}"{v}"', text, count=1)
     head, sep, rest = text.partition("\ncommands:\n")
     body, end, tail = rest.partition("\n\n")
+    if stack == "fullstack":
+        block = ("# The programs in this repository: each is built and checked on its own, in its folder.\n"
+                 "components:\n" + fullstack_components())
+        manifest.write_text(head + sep + FULLSTACK_COMMANDS + end + block.rstrip("\n") + end + tail, encoding="utf-8", newline="\n")
+        return
     lines = []
     for name, command in [*stack_commands(stack).items(), ("run", "")]:
         quoted = f"'{command}'" if '"' in command else f'"{command}"'
         note = COMMAND_NOTES.get((stack, name))
         lines.append(f"  {name}: {quoted}" + (f"   # {note}" if note else ""))
     manifest.write_text(head + sep + "\n".join(lines) + end + tail, encoding="utf-8", newline="\n")
+
+
+def fullstack_components() -> str:
+    """The body of `components` for a full-stack plan: FULLSTACK's, each with its skeleton's commands."""
+    from .stacks import skeleton, stack_commands
+    lines = []
+    for name, path, language, framework in FULLSTACK:
+        commands = stack_commands(skeleton(language, framework))
+        lines += [f"  {name}:", f'    path: "{path}"', f'    language: "{language}"']
+        lines += [f'    framework: "{framework}"'] if framework else []
+        lines += ["    commands:", *(f'      {key}: "{commands[key]}"' for key in COMPONENT_COMMANDS)]
+    return "\n".join(lines) + "\n"
+
+
+def fullstack_backlog(text: str) -> str:
+    """The blank backlog for a full-stack plan: every item names the components (validate asks for that), and the
+    first one's scope is their tests, not a `tests/` folder the repository's root doesn't have."""
+    names = ", ".join(name for name, *_ in FULLSTACK)
+    scope = ", ".join(f"`{path}/tests/`" for _, path, *_ in FULLSTACK)
+    text = re.sub(r"(?m)^(- \*\*Status:\*\* .*)$", lambda m: f"{m.group(1)}\n- **Components:** {names}", text)
+    return text.replace("- **Touches:** `tests/`", f"- **Touches:** {scope}")
 
 
 def parse_front_matter(text: str) -> tuple[dict[str, Any], str]:

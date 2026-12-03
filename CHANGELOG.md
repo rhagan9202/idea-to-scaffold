@@ -79,6 +79,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 - `its start --worktree` sets up the components an item names: after the package's own setup, each component's
   `setup` runs in its folder. The result lists every step (`setup.steps`), a failed one is reported without
   stopping the rest, and the lockfiles they write are let through by the gate as before.
+- `its new --stack fullstack` starts a plan for a web front end and an API in one repository: `package.yaml`
+  declares a `web` component (TypeScript, React) in `apps/web` and an `api` component (Python) in `apps/api`, each
+  with its skeleton's commands, and every item of the blank backlog names both. A scaffold of such a plan is
+  checked end to end with the real tools: an item that changes both components goes through `its start`,
+  `its done` and `its land`. In a package with components, `AGENTS.md` and `HANDOFF.md` no longer list a
+  top-level command that is `true`.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 
