@@ -82,6 +82,15 @@ def _turned_away(connect, data: bytes) -> bool:
         return True
 
 
+def _stop(listener: socket.socket) -> None:
+    """Close a listener so that a thread waiting in accept wakes (Linux needs the shutdown; macOS refuses it)."""
+    try:
+        listener.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    listener.close()
+
+
 def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -228,8 +237,7 @@ def test_r12_the_inside_half_listens_on_the_port_and_passes_on_to_the_socket(ech
         serving = threading.Thread(target=relay.serve_all, args=(listeners,), daemon=True)
         serving.start()
         assert _ask(relay.to_tcp("127.0.0.1", port), b"through both halves") == b"echo:through both halves"
-        listeners[0][0].shutdown(socket.SHUT_RDWR)
-        listeners[0][0].close()
+        _stop(listeners[0][0])
         serving.join(10)
         assert not serving.is_alive()  # it serves until its listeners are closed, then ends
 
@@ -443,8 +451,7 @@ def test_r12_no_thread_of_the_relay_keeps_its_from_exiting(echo, monkeypatch):
         serving = threading.Thread(target=relay.serve_all, args=(listeners,), daemon=True)
         serving.start()                                  # and one serving the port
         assert _ask(relay.to_tcp("127.0.0.1", port), b"x") == b"echo:x"  # each half: one to carry, one for the way back
-        listeners[0][0].shutdown(socket.SHUT_RDWR)
-        listeners[0][0].close()
+        _stop(listeners[0][0])
         serving.join(10)
     assert len(started) == 8 and all(started), started  # the test's own thread is counted too
 
