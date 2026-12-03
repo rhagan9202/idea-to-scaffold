@@ -53,8 +53,11 @@ def _code(cmd: str) -> str:
 
 
 def listed(pkg: Package) -> list[tuple[str, str]]:
-    """The commands agents are told about, as (name, command): the standard ones in order, then the rest."""
+    """The commands agents are told about, as (name, command): the standard ones in order, then the rest. In a
+    package with components, only the ones that run something."""
     cmds = {k: v for k, v in pkg.commands.items() if k != "acceptance"}
+    if pkg.components.items:  # the components' commands are the ones to run: `true` here would only mislead
+        cmds = {k: v for k, v in cmds.items() if v.strip() not in ("", "true")}
     return [(k, cmds[k]) for k in STANDARD if k in cmds] + [(k, v) for k, v in cmds.items() if k not in STANDARD]
 
 

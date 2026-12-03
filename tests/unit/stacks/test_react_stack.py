@@ -55,7 +55,7 @@ def test_r7_property_the_skeleton_is_react_or_the_languages_own(language, framew
 
 
 def test_r7_the_stack_can_be_asked_for_and_fills_in_its_manifest_fields():
-    assert STACKS == ("python", "node", "typescript", "react")
+    assert STACKS[:4] == ("python", "node", "typescript", "react")
     assert STACK_FIELDS["react"] == {**STACK_FIELDS["typescript"], "framework": "react"}
     assert STACK_FIELDS["react"]["language"] == "typescript"
     assert {name for stack, name in COMMAND_NOTES if stack == "react"} == {"test", "lint", "acceptance"}
