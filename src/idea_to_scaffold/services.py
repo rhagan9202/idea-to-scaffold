@@ -22,12 +22,15 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+import yaml
 
 from .components import clean_path
 
@@ -38,6 +41,11 @@ UP_TIMEOUT = 300.0    # seconds for every service to be healthy: a first run pul
 DOWN_TIMEOUT = 60.0
 PS_TIMEOUT = 30.0
 GRACE = 30.0          # how much longer than Docker's own wait `its` waits for Docker to answer
+
+# The failures in which Docker created nothing, so there is nothing to remove afterwards.
+NOTHING_STARTED = frozenset({"docker_missing", "docker_not_running", "compose_missing", "compose_invalid"})
+LOOPBACK = "127.0.0.1"  # where the compose file publishes each port: the local machine only
+CHECK = "services"      # the name of the gate's check that the containers started
 
 Run = Callable[[list[str], Path, dict[str, str], float], tuple[int, str]]
 
@@ -113,6 +121,60 @@ def project_name(slug: str, token: str) -> str:
 def port_variables(start: Sequence[str]) -> dict[str, str]:
     """`<SERVICE>_PORT=0` for each service: a compose file that publishes `${DB_PORT:-5432}` then takes a free port."""
     return {f"{name.upper().replace('-', '_')}_PORT": "0" for name in start}
+
+
+def check_variables(ports: Sequence[Port]) -> dict[str, str]:
+    """What the checks are told about the containers: `<SERVICE>_HOST` and `<SERVICE>_PORT` for each service, from
+    the first port it publishes (`DB_HOST=127.0.0.1`, `DB_PORT=49153`). The names are the ones the compose file
+    reads, so code that reads `DB_PORT` finds the database in a gate run and on a developer's machine alike."""
+    out: dict[str, str] = {}
+    for port in ports:
+        name = port.service.upper().replace("-", "_")
+        if f"{name}_PORT" not in out:
+            out[f"{name}_HOST"] = LOOPBACK
+            out[f"{name}_PORT"] = str(port.published)
+    return out
+
+
+def build_folders(text: str | None) -> list[str]:
+    """The folders a compose file builds images from (`build: ./containers/browser`, or `build: {context: ...}`),
+    from the compose file's own folder, sorted. A context that isn't a folder inside the repository (a URL, an
+    absolute path, one that climbs out) is left out, and so is everything in a file that isn't a compose file."""
+    try:
+        data = yaml.safe_load(text or "")
+    except yaml.YAMLError:
+        return []
+    described = data.get("services") if isinstance(data, dict) else None
+    found: set[str] = set()
+    for service in described.values() if isinstance(described, dict) else ():
+        build = service.get("build") if isinstance(service, dict) else None
+        context = build.get("context", ".") if isinstance(build, dict) else build
+        if not isinstance(context, str) or "://" in context or context.startswith(("/", "~")) or "\\" in context:
+            continue
+        folder = posixpath.normpath(context)
+        if folder != ".." and not folder.startswith("../"):
+            found.add(folder)
+    return sorted(found)
+
+
+def protects(services: Services, compose_text: str | None, path: str) -> bool:
+    """Is `path` (from the repository root) part of what the gate's containers are made from: the compose file, or
+    a file in a folder it builds an image from? `compose_text` is the integration branch's copy of the file."""
+    if path == services.compose:
+        return True
+    base = posixpath.dirname(services.compose)
+    for folder in build_folders(compose_text):
+        root = posixpath.normpath(posixpath.join(base, folder))
+        if root == "." or path == root or path.startswith(root + "/"):
+            return True
+    return False
+
+
+def failed_check(error: ServiceError, services: Services) -> dict[str, object]:
+    """The gate's result when the containers didn't start: a check named `services` that failed, and says why."""
+    command = " ".join(compose_command(services.compose, "its-<run>", "up", "-d", "--wait", *services.start))
+    return {"name": CHECK, "command": command, "exit_code": 1, "passed": False, "kind": error.kind,
+            "output": f"[its] {error}"}
 
 
 def _number(value: object) -> int:

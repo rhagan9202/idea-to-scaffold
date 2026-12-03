@@ -23,14 +23,16 @@ and the merge land and gate test.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import re
+import secrets
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, judge, mutation, tamper
+from . import gate, gitx, heldout, judge, mutation, services, tamper
 from .backlog import BacklogItem
 from .checks import RESULT_KINDS, Check, checks_for, result_findings
 from .components import ComponentCheck, component_checks, selection_for, suites
@@ -129,15 +131,50 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
     except gitx.GitError as exc:
         return verdict("git_error", str(exc), held_out=held)
     runner.box = box
-    with runner:
+    with runner, started_services(pkg, policy, here, tree, bool(plan), inspection) as started:
+        if isinstance(started, dict):  # the containers didn't start: the checks that need them don't run
+            return verdict("check_failed", f"{services.CHECK} failed", checks=[started], held_out=held)
         outcome = _judge(pkg, ident, inspection, plan, runner, tree=tree, folder=folder, held=held,
                          acceptance=acceptance, done=done, ignore=ignore, keep_going=keep_going, red=red,
                          strength=strength, on_check=on_check, box=box, setups=setups)
         if policy.components:
             outcome["components"] = chosen.to_dict()
+        if started is not None:
+            outcome["services"] = [{"service": p.service, "port": p.published} for p in started]
         if then is not None and outcome["passed"]:
             outcome["then"] = then(runner)
         return outcome
+
+
+@contextlib.contextmanager
+def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path | None, wanted: bool,
+              inspection: gate.Inspection | None = None) -> Iterator[list[services.Port] | dict | None]:
+    """Start the containers `gate.services` names for the length of the checks, and remove them afterwards whatever
+    happens. Gives the ports they publish (the checks read them as `DB_HOST` and `DB_PORT`: `policy.run.values`),
+    None when the package names no containers or no check runs, or, when they didn't start, the failed `services`
+    check. The compose file is the one in the tree being checked: `gate.inspect` has already refused a branch that
+    changed it (`services_changed`). Containers Docker couldn't remove are a warning (`services_left_behind`)."""
+    if policy.services is None or not wanted:
+        yield None
+        return
+    top = tree if tree is not None else Path(gitx.out(here, "rev-parse", "--show-toplevel", check=False).strip() or here)
+    compose = services.Compose(top, policy.services, services.project_name(pkg.slug, secrets.token_hex(4)))
+    before = policy.run
+    created = True
+    try:
+        try:
+            ports = compose.up()
+        except services.ServiceError as exc:
+            created = exc.kind not in services.NOTHING_STARTED
+            yield services.failed_check(exc, policy.services)
+            return
+        policy.run = dataclasses.replace(before, values=(*before.values, *services.check_variables(ports).items()))
+        yield ports
+    finally:
+        policy.run = before
+        problem = compose.down() if created else None
+        if problem and inspection is not None:
+            inspection.add({"kind": "services_left_behind", "message": problem})
 
 
 def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Check], runner: judge.CheckRunner, *,

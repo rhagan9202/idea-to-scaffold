@@ -52,6 +52,7 @@ from .components import Component, parse_components
 from .ids import FIELD_RE, META_FILES
 from .package import Package
 from .sandbox import parse as parse_sandbox
+from .services import Services, parse_services, protects
 from .touches import covered
 from .touches import same as same_touches
 
@@ -59,7 +60,8 @@ TEST_KINDS = ("test_deleted", "assertions_removed", "skip_added", "verify_change
               "item_changed", "other_item_changed", "agent_config_changed", "assertions_weakened", "test_disabled",
               "test_config_changed", "acceptance_changed", "tests_pass_on_parent", "test_removed",
               "no_test_report", "failures_hidden", "no_tests_ran", "tests_skipped", "proposal_invalid",
-              "test_without_assertion", "runner_tampering", "tree_changed_by_check", "lint_config_changed")
+              "test_without_assertion", "runner_tampering", "tree_changed_by_check", "lint_config_changed",
+              "services_changed")
 SCOPE_KINDS = ("outside_touches", "touches_changed", "no_changes", "no_touches")
 DEPENDENCY_KINDS = ("dependency_added",)
 # What `its waive --<group>` waives.
@@ -95,7 +97,7 @@ RELAXABLE = set(DEFAULT_MODES) | {"test_removed", "failures_hidden", "no_tests_r
 # checked a merge with base commits the branch doesn't have; `expected_changed`: an existing test expects a
 # different value, which is right only if the requirement changed, so a reviewer should look.
 NOTES = frozenset({"ignored_files", "red_by_import_only", "stale_base", "expected_changed",
-                   "acceptance_literal_copied", "weak_tests"})
+                   "acceptance_literal_copied", "weak_tests", "services_left_behind"})
 DEFAULT_ACCEPTANCE = "tests/acceptance/"
 
 DEFAULT_TEST_PATHS = re.compile(
@@ -152,6 +154,7 @@ class Policy:
     sandbox: str = "auto"  # gate.sandbox: auto, require or off: the sandbox the scratch tree's checks run in
     sandbox_network: bool = False  # gate.sandbox_network: true lets sandboxed checks reach the network
     components: list[Component] = field(default_factory=list)  # package.yaml's well-formed components
+    services: Services | None = None  # gate.services: the containers a gate run starts (services.py)
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -185,7 +188,8 @@ class Policy:
                    sandbox=parse_sandbox(gate.get("sandbox")),
                    sandbox_network=gate.get("sandbox_network") is True,
                    components=parse_components(manifest.get("components") if isinstance(manifest, dict)
-                                               else None).items)
+                                               else None).items,
+                   services=parse_services(gate.get("services"))[0])
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")
@@ -310,6 +314,16 @@ def in_touches(path: str, touches: list[str]) -> bool:
 def _prefix(pkg: Package) -> str:
     """The package root's path inside the repository, with a trailing slash ("" at the top)."""
     return run_git(pkg.root, "rev-parse", "--show-prefix").strip()
+
+
+def _text_at(root: Path, ref: str, git_path: str) -> str | None:
+    """A file's text at a ref, by its path from the repository's root (`gate.services` names the compose file from
+    there), or None when it isn't there or isn't text."""
+    data = gitx.show(root, f"{ref}:{git_path}")
+    try:
+        return data.decode("utf-8") if data is not None else None
+    except UnicodeDecodeError:
+        return None
 
 
 def _local(prefix: str, git_path: str) -> str:
@@ -638,6 +652,9 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
     plan_docs: set[str] = set()
     config: set[str] = set()
     acceptance = result.policy.acceptance
+    wanted = result.policy.services
+    compose_text = _text_at(root, policy_ref, wanted.compose) if wanted else None
+    containers: set[str] = set()
     own = own_modules(pkg, policy_ref, globs, acceptance)
     removed: list[dict] = []   # tests gone from a file, kept until every changed test file has been read
     present: set[str] = set()  # the tests every changed test file has on the branch
@@ -650,6 +667,8 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
             continue
         if AGENT_CONFIG.search(change.git_path) or (change.git_old_path and AGENT_CONFIG.search(change.git_old_path)):
             config.add(path)
+        if wanted and any(protects(wanted, compose_text, p) for p in (change.git_path, change.git_old_path) if p):
+            containers.add(path)
         if planning and path.startswith(planning):
             logical = "planning/" + path[len(planning):]
             if logical.startswith(proposals) and change.status != "D":
@@ -724,6 +743,12 @@ def inspect(pkg: Package, ident: str, base_ref: str | None, *, head: str | None 
         result.add({"kind": "agent_config_changed", "files": files,
                                 "message": f"the branch changed agent configuration ({', '.join(files)}), which "
                                            "steers every later agent; change it on the integration branch first"})
+    if containers:
+        files = sorted(containers)
+        result.add({"kind": "services_changed", "files": files,
+                    "message": f"the branch changed what the gate's containers are made from ({', '.join(files)}): "
+                               "the gate would start the branch's own database or browser beside its checks; "
+                               f"change it on {base_ref} first"})
     if result.touches:
         result.touches_checked = True
     elif planned is not None and planned.status not in ("done", "dropped"):

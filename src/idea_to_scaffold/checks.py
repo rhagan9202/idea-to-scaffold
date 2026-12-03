@@ -94,9 +94,11 @@ class Check:
 
 @dataclass(frozen=True)
 class Settings:
-    """How checks run: the integration branch's `gate.env` (extra variables to pass) and `gate.timeout`."""
+    """How checks run: the integration branch's `gate.env` (extra variables to pass) and `gate.timeout`. `values`
+    are variables the gate itself sets for every check: where the containers it started are (`services.py`)."""
     env: tuple[str, ...] = ()
     timeout: float = DEFAULT_TIMEOUT
+    values: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def of(cls, gate: dict) -> Settings:
@@ -264,7 +266,7 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
     if refused:
         return {"name": check.name, "command": check.command, "exit_code": 126, "passed": False, "output": refused,
                 "sandbox": sandbox.state}
-    env = check_env(extra=settings.env)
+    env = {**check_env(extra=settings.env), **dict(settings.values)}
     folder = report = None
     command = check.command
     if black_box is not None:

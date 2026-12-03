@@ -93,8 +93,15 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   services to start. `its validate` fails on one that isn't well formed. The module that starts them
   (`services.py`) brings them up under a project name of the run's own, waits until each is healthy, reads the
   ports they publish and removes them afterwards, volumes included. A start that fails says why: Docker not
-  installed, Docker not running, no Compose, an unknown service, a service that never gets healthy. The gate
-  itself starts them in the next change.
+  installed, Docker not running, no Compose, an unknown service, a service that never gets healthy.
+- `its done`, `its land` and `its gate` start the containers `gate.services` names before their checks and remove
+  them afterwards, whether the checks pass, fail or break. Each check is told where they are (`DB_HOST` and
+  `DB_PORT` for a service named `db`). When they don't start, the gate fails with a check named `services` that
+  says why, and runs no other check: Docker missing is a failure, never a skip. A branch that changes the compose
+  file, or a file in a folder it builds an image from, is refused before any container starts
+  (`services_changed`, waived with `its waive --test-changes`). Containers Docker couldn't remove are a warning
+  that gives the command to remove them. A sandboxed check has no network yet, so it can't reach them until the
+  next change.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 
