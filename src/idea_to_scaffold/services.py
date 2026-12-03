@@ -1,0 +1,247 @@
+"""The containers a gate run starts beside the code it checks (R12, R14): a database, a browser.
+
+`package.yaml` names them, under `gate` (so the integration branch's copy decides, like every gate setting):
+
+    gate:
+      services:
+        compose: compose.yaml   # the compose file, from the repository root; this is the default
+        start: [db]             # the compose services a gate run starts, and waits for
+
+`Compose` runs Docker Compose for one gate run: `up` starts the services under a project name of the run's own
+and returns when each is healthy, with the ports they publish; `down` removes the containers and their volumes.
+Each service is asked for any free port (`DB_PORT=0` for a service named `db`: the scaffold's compose file reads
+it), so two gate runs never want the same one.
+
+When the containers don't start, the gate's check fails and says why (`explain`): Docker missing or not running
+is a failure with its own message, never a skip.
+
+`parse_services`, `read_ports` and `explain` are pure and never raise, whatever they are given. Only `Compose`
+runs anything, through the `run` it is given (`run_process` by default), so the tests can play Docker's part.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from .components import clean_path
+
+SETTINGS = ("compose", "start")
+DEFAULT_COMPOSE = "compose.yaml"
+_SERVICE = re.compile(r"[a-z0-9][a-z0-9_-]*", re.ASCII)
+UP_TIMEOUT = 300.0    # seconds for every service to be healthy: a first run pulls and builds the images
+DOWN_TIMEOUT = 60.0
+PS_TIMEOUT = 30.0
+GRACE = 30.0          # how much longer than Docker's own wait `its` waits for Docker to answer
+
+Run = Callable[[list[str], Path, dict[str, str], float], tuple[int, str]]
+
+
+@dataclass(frozen=True)
+class Services:
+    compose: str             # the compose file, from the repository root
+    start: tuple[str, ...]   # the compose services to start, in the order written
+
+
+@dataclass(frozen=True)
+class Port:
+    service: str
+    target: int      # the port inside the container
+    host: str        # the address it is published on
+    published: int   # the port on that address
+
+
+class ServiceError(Exception):
+    """The containers didn't start. `kind` is one of docker_missing, docker_not_running, compose_missing,
+    compose_invalid, unknown_service, unhealthy, timeout, no_port, failed."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
+def _kind(value: object) -> str:
+    return type(value).__name__
+
+
+def parse_services(written: object) -> tuple[Services | None, list[str]]:
+    """What `gate.services` asks for, beside what is wrong with it. One that isn't well formed starts nothing."""
+    if written is None:
+        return None, []
+    if not isinstance(written, dict):
+        return None, [f"gate.services must be a mapping ({', '.join(SETTINGS)}), not {_kind(written)}"]
+    problems = [f"gate.services.{key} isn't a setting ({', '.join(SETTINGS)})" for key in written if key not in SETTINGS]
+    file = written.get("compose", DEFAULT_COMPOSE)
+    compose, why = clean_path(file)
+    if why:
+        problems.append(f"gate.services.compose {why}")
+    start = written.get("start")
+    names: list[str] = []
+    if start is None or start == []:
+        problems.append("gate.services.start is required: the compose services a gate run starts")
+    elif not isinstance(start, list):
+        problems.append(f"gate.services.start must be a list of service names, not {_kind(start)}")
+    else:
+        for name in start:
+            if not isinstance(name, str) or not _SERVICE.fullmatch(name):
+                problems.append(f"gate.services.start: {name!r} isn't a service name (letters, digits, - and _)")
+            elif name in names:
+                problems.append(f"gate.services.start names {name} twice")
+            else:
+                names.append(name)
+    return (None, problems) if problems else (Services(compose, tuple(names)), [])
+
+
+def compose_command(file: str, project: str, *args: str) -> list[str]:
+    return ["docker", "compose", "-f", file, "-p", project, *args]
+
+
+def project_name(slug: str, token: str) -> str:
+    """A compose project name for one gate run: the package's slug, as far as Docker takes it, and the run's
+    `token`, which keeps two runs of one package apart."""
+    words = re.findall(r"[a-z0-9]+", slug.lower())
+    kept = "-".join(words)[:40].strip("-")
+    return f"its-{kept}-{token}" if kept else f"its-{token}"
+
+
+def port_variables(start: Sequence[str]) -> dict[str, str]:
+    """`<SERVICE>_PORT=0` for each service: a compose file that publishes `${DB_PORT:-5432}` then takes a free port."""
+    return {f"{name.upper().replace('-', '_')}_PORT": "0" for name in start}
+
+
+def _number(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def read_ports(output: str) -> list[Port]:
+    """The published ports in what `docker compose ps --format json` printed: one record a line, or, from older
+    releases, one array. Anything else has none."""
+    records: list[object] = []
+    try:
+        whole = json.loads(output)
+        records = whole if isinstance(whole, list) else [whole]
+    except ValueError:
+        for line in output.splitlines():
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                continue
+    ports = []
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("Service"), str):
+            continue
+        publishers = record.get("Publishers")
+        for entry in publishers if isinstance(publishers, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            target, published = _number(entry.get("TargetPort")), _number(entry.get("PublishedPort"))
+            if target > 0 and published > 0:
+                ports.append(Port(record["Service"], target, str(entry.get("URL") or ""), published))
+    return ports
+
+
+NOT_RUN = "the checks that need them were not run"
+_NOT_RUNNING = re.compile(r"cannot connect to the docker daemon|failed to connect to the docker api", re.I)
+_NO_COMPOSE = re.compile(r"unknown command: docker compose|'compose' is not a docker command", re.I)
+_INVALID = re.compile(r"^.*(?:compose file .* is invalid|no configuration file provided).*$", re.I | re.M)
+_NO_SERVICE = re.compile(r"^no such service: .*$", re.I | re.M)
+_UNHEALTHY = re.compile(r"^.*(?:container \S+ is unhealthy|container \S+ exited \(\d+\)|dependency failed to start).*$",
+                        re.I | re.M)
+
+
+def _failure(kind: str, what: str) -> ServiceError:
+    return ServiceError(kind, f"the gate's containers didn't start: {what}; {NOT_RUN}")
+
+
+def explain(exit_code: int, output: str) -> ServiceError:
+    """What a failed `docker compose up` means, from what Docker printed."""
+    if _NOT_RUNNING.search(output):
+        return _failure("docker_not_running", "Docker isn't running (start Docker, then run this again)")
+    if _NO_COMPOSE.search(output):
+        return _failure("compose_missing",
+                        "Docker Compose isn't installed (`docker compose version` should print a version)")
+    for kind, pattern in (("compose_invalid", _INVALID), ("unknown_service", _NO_SERVICE), ("unhealthy", _UNHEALTHY)):
+        found = pattern.search(output)
+        if found:
+            return _failure(kind, found.group(0).strip())
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return _failure("failed", f"docker compose up ended with exit {exit_code}" + (f": {lines[-1]}" if lines else ""))
+
+
+MISSING = "Docker isn't installed (`docker` isn't on PATH)"
+
+
+def run_process(argv: list[str], cwd: Path, env: dict[str, str], timeout: float) -> tuple[int, str]:
+    """Run a command and give (its exit code, what it printed). Raises FileNotFoundError and TimeoutExpired."""
+    done = subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, encoding="utf-8", errors="replace",
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return done.returncode, done.stdout
+
+
+class Compose:
+    """Docker Compose for one gate run: `services` of the compose file in `folder`, under `project`."""
+
+    def __init__(self, folder: Path, services: Services, project: str, *, run: Run = run_process,
+                 environment: Mapping[str, str] | None = None) -> None:
+        self.folder = folder
+        self.services = services
+        self.project = project
+        self._run = run
+        base = os.environ if environment is None else environment
+        self._env = {**base, **port_variables(services.start)}
+
+    def _compose(self, timeout: float, *args: str) -> tuple[int, str]:
+        return self._run(compose_command(self.services.compose, self.project, *args), self.folder, self._env, timeout)
+
+    def up(self, timeout: float = UP_TIMEOUT) -> list[Port]:
+        """Start the services and wait until each is healthy. Returns the ports they publish; raises ServiceError."""
+        wait = str(int(timeout))
+        if not (self.folder / self.services.compose).is_file():  # Docker's own wording for this varies by version
+            raise _failure("compose_invalid", f"the compose file {self.services.compose} isn't there")
+        try:
+            code, output = self._compose(timeout + GRACE, "up", "-d", "--wait", "--wait-timeout", wait,
+                                         *self.services.start)
+            if code != 0:
+                raise explain(code, output)
+            code, output = self._compose(PS_TIMEOUT, "ps", "--format", "json")
+        except FileNotFoundError:
+            raise _failure("docker_missing", MISSING) from None
+        except subprocess.TimeoutExpired:
+            raise _failure("timeout", f"they weren't healthy within {wait} seconds") from None
+        if code != 0:
+            raise explain(code, output)
+        ports = [port for port in read_ports(output) if port.service in self.services.start]
+        for name in self.services.start:
+            if not any(port.service == name for port in ports):
+                raise _failure("no_port", f"{name} publishes no port, so no check could reach it")
+        return ports
+
+    def down(self, timeout: float = DOWN_TIMEOUT) -> str | None:
+        """Remove the run's containers, networks and volumes. Never raises: returns what went wrong, or None."""
+        try:
+            code, output = self._compose(timeout, "down", "--volumes", "--remove-orphans", "--timeout", "5")
+            why = "" if code == 0 else (output.strip().splitlines() or [f"exit {code}"])[-1]
+        except FileNotFoundError:
+            why = MISSING
+        except subprocess.TimeoutExpired:
+            why = f"Docker didn't answer within {int(timeout)} seconds"
+        if not why:
+            return None
+        return (f"the gate's containers ({self.project}) may still be running: {why}. Remove them with "
+                f"`docker compose -p {self.project} down --volumes`")
+
+    @contextmanager
+    def running(self, timeout: float = UP_TIMEOUT) -> Iterator[list[Port]]:
+        """The services, started and healthy, for the length of the block; removed after it, however it ends."""
+        try:
+            yield self.up(timeout)
+        finally:
+            self.left_behind = self.down()
+
+    left_behind: str | None = None  # what `running`'s teardown couldn't remove, for the caller to report

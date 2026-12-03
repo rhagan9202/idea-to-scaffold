@@ -72,7 +72,7 @@ jobs:
       # component tests are run inside it, with no network.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: pip install -e '.[dev]'
-      - run: pytest -q -rfEs tests/integration/stacks
+      - run: pytest -q -rfEs tests/integration/stacks tests/integration/services
   # The testing standard's checks on what a pull request changed (docs/testing.md): coverage of the changed lines
   # and mutation testing on them. They compare with the pull request's base, so they only run on pull requests.
   changed-lines:

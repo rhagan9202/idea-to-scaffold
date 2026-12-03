@@ -89,6 +89,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   end-to-end tests (Playwright's server in Playwright's image of the browsers). Both images are pinned to a
   version and its digest, Playwright itself is installed from a lockfile, each service has a health check, and
   the ports are open to the local machine only. `docker compose up -d --wait` starts the database.
+- `package.yaml` can name the containers a gate run starts: `gate.services`, with the compose file and the
+  services to start. `its validate` fails on one that isn't well formed. The module that starts them
+  (`services.py`) brings them up under a project name of the run's own, waits until each is healthy, reads the
+  ports they publish and removes them afterwards, volumes included. A start that fails says why: Docker not
+  installed, Docker not running, no Compose, an unknown service, a service that never gets healthy. The gate
+  itself starts them in the next change.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 
