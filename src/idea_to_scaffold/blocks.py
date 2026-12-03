@@ -13,13 +13,21 @@ Text outside the markers is the author's and is left alone. `its link` (not `--c
 or HANDOFF.md command list that has none, when every line in it is a package.yaml command; otherwise the file is left
 alone and `its validate` says when its **Test:** or other command lines disagree. A CI workflow gets its markers by
 hand. The acceptance command isn't listed for agents: they can't see the held-out tests it runs.
+
+A package that declares `components` (`components.py`) carries each one's commands after its own: in CI a named
+step per command, run in the component's folder (`working-directory`), and in the Markdown lists a line per
+component with its commands under it. A component's acceptance command is left out of both, like the package's.
 """
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
+import yaml
+
+from .components import Component
 from .package import Package
 
 MD_START = "<!-- its:commands (generated from package.yaml by `its link`; edit package.yaml, not this block) -->"
@@ -31,6 +39,8 @@ YAML_RE = re.compile(r"^(?P<indent>[ \t]*)# its:commands\b[^\n]*\n(?:(?![ \t]*# 
                      re.M)
 STANDARD = ("setup", "test", "lint", "run")
 CI_ORDER = ("setup", "lint", "test")
+COMPONENT_LISTED = ("setup", "test", "lint", "typecheck")    # what agents are told, in the order of STANDARD
+COMPONENT_CI_ORDER = ("setup", "lint", "typecheck", "test")  # cheapest first, as CI_ORDER
 FILES = ("AGENTS.md", "HANDOFF.md", ".github/workflows/ci.yml")
 LINE_RE = re.compile(r"^- \*\*(?P<name>[A-Za-z][\w -]*):\*\* `+(?P<cmd>.*?)`+\s*$")
 
@@ -49,19 +59,50 @@ def listed(pkg: Package) -> list[tuple[str, str]]:
 
 
 def command_lines(pkg: Package) -> list[str]:
-    """The Markdown list of commands, for AGENTS.md and HANDOFF.md."""
-    return [f"- **{k.title()}:** {_code(v)}" for k, v in listed(pkg)] or ["- (none set in package.yaml)"]
+    """The Markdown list of commands, for AGENTS.md and HANDOFF.md: the package's, then each component's."""
+    return ([f"- **{k.title()}:** {_code(v)}" for k, v in listed(pkg)] + component_command_lines(pkg.components.items)
+            or ["- (none set in package.yaml)"])
+
+
+def component_command_lines(components: Sequence[Component]) -> list[str]:
+    """Each component's commands for agents: a line naming the component and its folder, its commands under it."""
+    lines = []
+    for component in components:
+        about = ", ".join(part for part in (f"`{component.path}`", component.language, component.framework) if part)
+        lines.append(f"- **{component.name}** ({about}), from that folder:")
+        lines += [f"  - **{k.title()}:** {_code(component.commands[k])}"
+                  for k in COMPONENT_LISTED if k in component.commands]
+    return lines
 
 
 def _yaml_scalar(text: str) -> str:
+    """`text` as YAML reads it back as the same string: as it is where that is so, else in double quotes."""
     plain = (text == text.strip() and text and text[0] not in "!&*[]{}|>'\"%@`#,?:-"
              and ": " not in text and " #" not in text and not text.endswith(":"))
-    return text if plain else json.dumps(text)  # JSON's string syntax is valid YAML
+    if plain:
+        try:
+            plain = yaml.safe_load(f"k: {text}") == {"k": text}  # not `0`, `null`, `yes` or a date
+        except yaml.YAMLError:
+            plain = False
+    return text if plain else json.dumps(text, ensure_ascii=False)  # JSON's string syntax is valid YAML
 
 
 def ci_lines(pkg: Package) -> list[str]:
     cmds = pkg.commands
-    return [f"- run: {_yaml_scalar(cmds[k])}" for k in CI_ORDER if cmds.get(k) and cmds[k].strip() != "true"]
+    return ([f"- run: {_yaml_scalar(cmds[k])}" for k in CI_ORDER if cmds.get(k) and cmds[k].strip() != "true"]
+            + component_ci_lines(pkg.components.items))
+
+
+def component_ci_lines(components: Sequence[Component]) -> list[str]:
+    """A CI step for each command a component sets (but `true`, and never its held-out tests), run in its folder."""
+    lines = []
+    for component in components:
+        for k in COMPONENT_CI_ORDER:
+            command = component.commands.get(k, "")
+            if command.strip() not in ("", "true"):
+                lines += [f"- name: {json.dumps(f'{component.name}: {k}')}", f"  run: {_yaml_scalar(command)}",
+                          f"  working-directory: {json.dumps(component.path)}"]
+    return lines
 
 
 def md_block(lines: list[str]) -> str:
@@ -132,6 +173,7 @@ def disagreements(pkg: Package) -> list[str]:
     """For an AGENTS.md or HANDOFF.md without the markers: command lines (`- **Test:** `...``) that say something
     other than package.yaml does."""
     cmds = {k.lower(): v for k, v in pkg.commands.items()}
+    nested = bool(pkg.components.items)
     out = []
     for rel in ("AGENTS.md", "HANDOFF.md"):
         path = pkg.path_of(rel)
@@ -142,6 +184,8 @@ def disagreements(pkg: Package) -> list[str]:
         if MD_RE.search(text):
             continue
         for line in text.splitlines():
+            if nested and line[:1] in (" ", "\t"):
+                continue  # a component's command, listed under it: not the package's own
             m = LINE_RE.match(line.strip())
             if not m:
                 continue
