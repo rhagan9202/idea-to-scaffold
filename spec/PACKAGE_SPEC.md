@@ -583,6 +583,10 @@ things:
    `HANDOFF.md` (`<!-- its:commands ... -->` to `<!-- /its:commands -->`) and
    the setup, lint and test steps of the scaffolded CI workflow (`# its:commands`
    to `# /its:commands` comment lines). Text outside the markers is left alone.
+   When the package declares `components`, each one's commands follow the
+   package's own: in CI a named step per command with the component's folder as
+   its `working-directory`, and in the Markdown lists a line per component with
+   its commands under it. A component's `acceptance` command is in neither.
    `its link` adds the markers to an unmarked command list in `AGENTS.md` or
    `HANDOFF.md` when every line in it names a `package.yaml` command (so
    nothing is lost); a CI workflow gets them by hand. The acceptance command

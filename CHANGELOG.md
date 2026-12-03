@@ -72,6 +72,10 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   a fresh scaffold and every lockfile is committed from the first commit. It is locked for Python 3.12: a scaffold
   with another `stack.runtime` gets no lockfile and a warning to run `uv lock`. Each component also gets a short
   `README.md`, which the Python skeleton's build needs.
+- The commands blocks `its link` writes cover components. CI runs each component's setup, lint, typecheck and
+  test in its folder, as named steps, and `AGENTS.md` and `HANDOFF.md` list each component's commands under its
+  name and folder. A component's held-out command is in neither. One fix on the way: a command YAML would read as
+  something other than text (`0`, `yes`, a date) is now quoted in the CI workflow.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 
