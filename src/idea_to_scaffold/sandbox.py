@@ -7,7 +7,8 @@ On Linux, with `unshare` and `setpriv` (util-linux) and unprivileged user namesp
   variables included, and when the check's shell ends the kernel kills everything left in the namespace, so
   nothing it started (`setsid`, a double fork) outlives it to rewrite a report or the tree;
 - no network (a network namespace with only loopback), unless `gate.sandbox_network: true`; setup keeps the network,
-  for installing dependencies;
+  for installing dependencies. The one exception is the containers the gate started (`gate.services`): the ports
+  they publish answer on loopback in the sandbox too (`relay.py`), and nothing else does;
 - the lead's folders hidden (an empty, unreadable folder mounted over each): the state folder with the held-out
   store, the lead's repository and its git folder, and, for every check but the held-out one, the folder the
   held-out tests were copied to;
@@ -46,7 +47,8 @@ LOOPBACK = ("import fcntl, socket, struct\n"
             "fcntl.ioctl(s, 0x8914, struct.pack('16sH22x', b'lo', flags | 1))\n")
 
 # Run as the namespace's root, which can mount: hide each folder named (exit 125 when one can't be), bring loopback up,
-# then run the check's command as an ordinary user in a user namespace of its own, with no_new_privs: no capability
+# open the ports of the gate's containers there when the gate started any (`relay.py`; exit 125 when it can't), then
+# run the check's command as an ordinary user in a user namespace of its own, with no_new_privs: no capability
 # over the mounts (it can't unmount what hides a folder, or mount), none to override file permissions, and no way back
 # to root through sudo or a setuid binary.
 SCRIPT = r'''for d in "$@"; do
@@ -55,6 +57,7 @@ SCRIPT = r'''for d in "$@"; do
   fi
 done
 "$ITS_SANDBOX_PYTHON" -I -c "$ITS_SANDBOX_LOOPBACK" 2>/dev/null || ip link set lo up 2>/dev/null
+if [ -n "$ITS_SANDBOX_FORWARD" ]; then "$ITS_SANDBOX_PYTHON" -I -c "$ITS_SANDBOX_RELAY" || exit 125; fi
 exec "$ITS_SANDBOX_UNSHARE" --user --map-user="$ITS_SANDBOX_UID" --map-group="$ITS_SANDBOX_GID" -- \
   "$ITS_SANDBOX_SETPRIV" --no-new-privs -- /bin/sh -c "$ITS_SANDBOX_COMMAND"
 '''
@@ -88,13 +91,19 @@ def _tools() -> tuple[str, str] | None:
     return (unshare, setpriv) if unshare and setpriv else None
 
 
+@functools.cache
+def _relay() -> str:
+    """The text of `relay.py`: the sandbox runs it as a program, to open the ports of the gate's containers."""
+    return Path(__file__).with_name("relay.py").read_text(encoding="utf-8")
+
+
 def ids() -> dict[str, str]:
     """The variables the script reads: the user and group the command runs as (the lead's, or 1000 for root)."""
     tools = _tools()
     uid = os.getuid() if hasattr(os, "getuid") else 0
     gid = os.getgid() if hasattr(os, "getgid") else 0
     return {"ITS_SANDBOX_UID": str(uid or 1000), "ITS_SANDBOX_GID": str(gid or 1000),
-            "ITS_SANDBOX_PYTHON": sys.executable, "ITS_SANDBOX_LOOPBACK": LOOPBACK,
+            "ITS_SANDBOX_PYTHON": sys.executable, "ITS_SANDBOX_LOOPBACK": LOOPBACK, "ITS_SANDBOX_RELAY": _relay(),
             "ITS_SANDBOX_UNSHARE": tools[0] if tools else "unshare", "ITS_SANDBOX_SETPRIV": tools[1] if tools else "setpriv"}
 
 

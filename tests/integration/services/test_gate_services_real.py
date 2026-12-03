@@ -1,8 +1,8 @@
 """The gate against real containers (R12, R14): a check reaches the database the gate started, nothing is left
 afterwards, and a gate run without Docker fails and says so.
 
-The checks here run without the sandbox (`gate.sandbox: off`): a sandboxed check has no network yet, so it can't
-reach a container. Reaching only the gate's containers from inside the sandbox is the next change."""
+The check runs once without the sandbox and once in it (`gate.sandbox: require`), where the database's port is
+the only thing on the network it can reach (`relay.py`)."""
 from __future__ import annotations
 
 import json
@@ -40,12 +40,12 @@ def _projects() -> set[str]:
     return {name for name in out.stdout.split("\n") if name.startswith("its-streak-")}
 
 
-@pytest.fixture
-def served(repo: Path, tmp_path: Path) -> Path:  # noqa: F811
+@pytest.fixture(params=["off", "require"])
+def served(repo: Path, tmp_path: Path, request) -> Path:  # noqa: F811
     manifest = repo / "docs/planning/package.yaml"
     text = manifest.read_text()
     assert "\ngate:\n" in text
-    text = text.replace("\ngate:\n", "\ngate:\n  sandbox: off\n  services:\n    start: [db]\n", 1)
+    text = text.replace("\ngate:\n", f"\ngate:\n  sandbox: {request.param}\n  services:\n    start: [db]\n", 1)
     old = json.dumps(py("print(1)"))
     assert old in text
     manifest.write_text(text.replace(old, json.dumps(py(REACH.format(seen=str(tmp_path / "seen.txt"))))))
@@ -68,6 +68,8 @@ def test_r12_real_a_check_reaches_the_database_the_gate_started_and_nothing_is_l
     assert out["services"] == [{"service": "db", "port": port}] and port not in (0, 5432)
     assert (tmp_path / "seen.txt").read_text() == str(port)  # the check connected to it
     assert _projects() == before and not out["warnings"]
+    wanted = "on" if "sandbox: require" in (served / "docs/planning/package.yaml").read_text() else None
+    assert next(c for c in out["checks"] if c["name"] == "test").get("sandbox") == wanted
 
 
 def test_r14_real_without_docker_running_the_gate_fails_and_says_so(served, tmp_path, capsys, monkeypatch):
