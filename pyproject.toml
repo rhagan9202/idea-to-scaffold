@@ -56,7 +56,7 @@ strict = true
 mypy_path = ["src", "tools"]
 explicit_package_bases = true
 files = ["tools/its_quality", "src/idea_to_scaffold/upgrade.py", "src/idea_to_scaffold/pin.py",
-         "src/idea_to_scaffold/components.py"]
+         "src/idea_to_scaffold/components.py", "src/idea_to_scaffold/workspace.py"]
 
 [[tool.mypy.overrides]]
 module = ["idea_to_scaffold", "idea_to_scaffold.*"]

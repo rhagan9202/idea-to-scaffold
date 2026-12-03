@@ -128,6 +128,7 @@ components:                        # optional; the parts of a repository built a
   web:                             # the name: lowercase letters, digits and hyphens, starting with a letter
     path: "apps/web"               # its folder, from the repository root
     language: "typescript"         # python or typescript
+    framework: "react"             # optional; react chooses the React skeleton for a typescript component
     commands:                      # its own commands; test is required
       setup: "pnpm install --frozen-lockfile"
       test: "pnpm test"
@@ -186,6 +187,8 @@ A component is a name, a folder, a language and its own commands:
 - **path**: its folder, relative to the repository root, with `/` between folders. It can't be the root itself,
   leave the repository (`..`), sit in `.git`, or be a pattern. `./apps/web/` is read as `apps/web`.
 - **language**: `python` or `typescript`.
+- **framework**: optional, one name (`react`, `fastapi`). `its scaffold` gives a `typescript` component with
+  `framework: react` the React skeleton; any other value changes nothing yet.
 - **commands**: any of `setup`, `test`, `lint`, `typecheck` and `acceptance`. `test` is required; an empty command
   is one that isn't set. No other command name is accepted.
 
@@ -193,6 +196,13 @@ No two components share a folder and none sits inside another (compared without 
 them), so a file belongs to at most one component. Unlike the rest of the manifest, an unknown key inside a
 component is an error: a misspelt `commands` would otherwise leave a component unchecked. `its validate` reports
 each problem by its place, `package.yaml: components.web.language 'node' must be python or typescript`.
+
+`its scaffold` lays a package with components out as one repository: each component gets the skeleton of its
+language (and framework) in its own folder, named `<slug>-<component>`, with its own lockfile, and the root gets what
+they share: the workflows (Node with pnpm and Python with uv), a `.gitignore`, and `pnpm-workspace.yaml` listing the
+`typescript` components. The workspace keeps one lockfile per component (`sharedWorkspaceLockfile: false`), so
+`pnpm install --frozen-lockfile` runs in a component's folder. The root holds no program of its own, and
+`stack.language` chooses no skeleton there.
 
 A changed file belongs to the component whose folder holds it, compared without case; a file moved from one
 component to another changes both. A file outside every component (`README.md`, a root lockfile) belongs to none.

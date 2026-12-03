@@ -1,0 +1,68 @@
+name: CI
+on:
+  push:
+  pull_request:
+# The jobs run the project's code, an agent's included, so the token they get can only read the repository, no
+# checkout keeps it on disk, and each action is pinned to a commit, since a tag can be moved.
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      # every component's toolchain: Node with pnpm for the TypeScript ones, Python with uv for the Python ones
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: "${node_runtime}"
+      # pnpm at the version each package.json names (packageManager), from the corepack that ships with Node
+      - run: corepack enable
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "${python_runtime}"
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+      # its:commands (generated from package.yaml by `its link`; edit package.yaml, not these steps)
+      - run: ${cmd_setup}
+      - run: ${cmd_lint}
+      - run: ${cmd_test}
+      # /its:commands
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # its drift compares each done item's files with the commit it was verified at
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+      - run: uvx --from "${its_source}" its validate .
+      - run: uvx --from "${its_source}" its link --check .
+      - run: uvx --from "${its_source}" its drift --check .
+      # lists Must acceptance criteria that no test names; delete continue-on-error once every one has a test
+      - run: uvx --from "${its_source}" its validate . --trace
+        continue-on-error: true
+  gate:
+    # Advisory: the done gate on the pull request without its held-out tests, so the result shows next to the tests.
+    # This file is the pull request's own copy, which it can rewrite, so it is not the gate: its-gate.yml is, run
+    # from the base branch (pull_request_target) with the held-out tests in a second job. Make its-gate's two jobs
+    # the required checks. A pull request that names no item fails (--require-item).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # its gate compares the pull request with the branch it targets
+      # every component's toolchain: Node with pnpm for the TypeScript ones, Python with uv for the Python ones
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: "${node_runtime}"
+      # pnpm at the version each package.json names (packageManager), from the corepack that ships with Node
+      - run: corepack enable
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "${python_runtime}"
+      # its runs on Python, which uv fetches
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+      - run: uvx --from "${its_source}" its gate HEAD . --require-item --stage changes

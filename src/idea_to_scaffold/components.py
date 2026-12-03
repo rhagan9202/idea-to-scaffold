@@ -12,7 +12,8 @@
         language: python
         commands: {test: "uv run pytest"}
 
-A component is a name, a folder inside the repository, a language and its own commands. No two components share a
+A component is a name, a folder inside the repository, a language and its own commands, and it can name its
+`framework` (`react` chooses the React skeleton when `its scaffold` writes a typescript component). No two components share a
 folder, and none sits inside another, so every file belongs to at most one. A package without `components` is one
 program, checked with the top-level `commands`, as before.
 
@@ -28,7 +29,7 @@ from typing import Protocol
 
 LANGUAGES = ("python", "typescript")
 COMMANDS = ("setup", "test", "lint", "typecheck", "acceptance")
-SETTINGS = ("path", "language", "commands")
+SETTINGS = ("path", "language", "framework", "commands")
 
 _NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", re.ASCII)
 _ABSOLUTE = re.compile(r"/|~|[A-Za-z]:")
@@ -44,6 +45,7 @@ class Component:
     path: str                 # folders from the repository root, joined with `/`: `apps/web`
     language: str             # one of LANGUAGES
     commands: dict[str, str]  # the commands that are set, in the order of COMMANDS; `test` always is
+    framework: str = ""       # optional, lowercase: `react` chooses the React skeleton for a typescript component
 
     @property
     def folders(self) -> tuple[str, ...]:
@@ -105,6 +107,21 @@ def _language(written: object) -> tuple[str, str]:
     if language not in LANGUAGES:
         return "", f"{written!r} must be python or typescript"
     return language, ""
+
+
+_FRAMEWORK = re.compile(r"[a-z0-9][a-z0-9._+-]{0,39}", re.ASCII)
+
+
+def _framework(written: object) -> tuple[str, str]:
+    """A component's framework as (its name in lowercase, "") or as ("", why it can't be used). It is optional."""
+    if written is None:
+        return "", ""
+    if not isinstance(written, str):
+        return "", f"must be text, not {_kind(written)}"
+    name = written.strip().lower()
+    if name and not _FRAMEWORK.fullmatch(name):
+        return "", f"{written!r} must be one name (react, fastapi)"
+    return name, ""
 
 
 def _commands(written: object, where: str) -> tuple[dict[str, str], list[str]]:
@@ -169,10 +186,13 @@ def parse_components(raw: object) -> Components:
         language, why = _language(entry.get("language"))
         if why:
             problems.append(f"{where}.language {why}")
+        framework, why = _framework(entry.get("framework"))
+        if why:
+            problems.append(f"{where}.framework {why}")
         commands, more = _commands(entry.get("commands"), f"{where}.commands")
         problems += more
         if not problems:
-            component = Component(name, path, language, commands)
+            component = Component(name, path, language, commands, framework)
             why = _overlap(component, found.items)
             if why:
                 problems.append(f"{where}.path {why}")

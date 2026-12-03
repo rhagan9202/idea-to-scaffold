@@ -92,8 +92,8 @@ def test_r1_a_component_must_be_a_mapping(entry):
 def test_r1_a_key_that_is_not_part_of_a_component_is_a_problem():
     found = parse_components(_web(comands={"lint": "x"}, port=3000))
     assert found.items == []
-    assert found.problems == ["components.web: comands isn't a component setting (path, language, commands)",
-                              "components.web: port isn't a component setting (path, language, commands)"]
+    assert found.problems == ["components.web: comands isn't a component setting (path, language, framework, commands)",
+                              "components.web: port isn't a component setting (path, language, framework, commands)"]
 
 
 def test_r1_every_problem_of_a_component_is_reported_at_once():

@@ -62,6 +62,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   Library, inside the test process, so the gate runs them in its sandbox with no browser and no network, reads
   their results from Vitest's report, and applies the tamper checks to `.tsx` tests. The commands are the
   TypeScript stack's.
+- `its scaffold` lays out a package that declares components as one repository: each component gets the skeleton
+  of its language in its own folder, with its own lockfile, and the root gets the workflows (Node with pnpm and
+  Python with uv), a `.gitignore` and, for the TypeScript components, a `pnpm-workspace.yaml` that keeps one
+  lockfile per component. A component can name its `framework`; `react` on a `typescript` component chooses the
+  React skeleton. A components package no longer gets a skeleton at its root, and its held-out tests aren't set
+  up as an oracle, since there is no one program to drive.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 

@@ -3,6 +3,9 @@
 `its scaffold` copies `stacks/<stack.language>/` into the new repo (falling back to `generic/`), or `stacks/react/`
 for `stack.language: typescript` with `stack.framework: react`.
 
+- A package that declares `components` gets one of these skeletons per component, in the component's folder
+  (without `.github/` and `.gitignore`), and `../workspace/` at the root: the workflows, a `.gitignore` for every
+  stack, and a generated `pnpm-workspace.yaml` (`workspace.py`). A component's `slug` is `<slug>-<component>`.
 - `${var}` placeholders are filled from `package.yaml`: `name`, `slug`, `summary`, `module` (slug with `_`),
   `runtime`, `runtime_nodot`, `cmd_setup`, `cmd_test`, `cmd_lint`, `cmd_run`.
 - A path segment named `__module__` is renamed to the module name, and a trailing `.tmpl` is dropped
