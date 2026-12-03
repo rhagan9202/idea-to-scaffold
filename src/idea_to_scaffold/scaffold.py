@@ -11,7 +11,7 @@ from string import Template
 
 import yaml
 
-from . import blocks, gitx, pin, workspace
+from . import blocks, containers, gitx, pin, workspace
 from .backlog import BacklogError, load_backlog
 from .components import Component
 from .gate import DEFAULT_ACCEPTANCE, DEFAULT_MODES
@@ -245,7 +245,8 @@ def _render_components(components: list[Component], variables: dict[str, str], r
     """A repository of components (`workspace.py`): the root gets what they share, and each component the skeleton
     of its language and framework in its own folder, lockfile included."""
     shared = templates_dir() / "workspace"
-    _render_tree(shared, _files(shared), "", {**variables, "node_runtime": workspace.RUNTIMES["typescript"],
+    _render_tree(shared, _files(shared), "", {**variables, **containers.variables(),
+                                             "node_runtime": workspace.RUNTIMES["typescript"],
                                              "python_runtime": workspace.RUNTIMES["python"]},
                  root, written, warnings, pin_warnings)
     listing = workspace.pnpm_workspace(components)
