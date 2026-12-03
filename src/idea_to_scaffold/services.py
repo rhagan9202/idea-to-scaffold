@@ -202,6 +202,8 @@ class Compose:
     def up(self, timeout: float = UP_TIMEOUT) -> list[Port]:
         """Start the services and wait until each is healthy. Returns the ports they publish; raises ServiceError."""
         wait = str(int(timeout))
+        if not (self.folder / self.services.compose).is_file():  # Docker's own wording for this varies by version
+            raise _failure("compose_invalid", f"the compose file {self.services.compose} isn't there")
         try:
             code, output = self._compose(timeout + GRACE, "up", "-d", "--wait", "--wait-timeout", wait,
                                          *self.services.start)

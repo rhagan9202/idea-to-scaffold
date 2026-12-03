@@ -212,6 +212,7 @@ class Docker:
 
 
 def _compose(docker: Docker, tmp_path: Path, *start: str) -> Compose:
+    (tmp_path / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
     return Compose(tmp_path, Services("compose.yaml", start or ("db",)), "its-streak-ab12", run=docker,
                    environment={"PATH": "/bin", "DB_PORT": "5432"})
 
@@ -302,6 +303,26 @@ def test_r12_running_tears_down_after_a_failed_start_too(tmp_path):
     assert [c[0] for c in docker.commands] == ["up", "down"]  # an unhealthy container is still a container
 
 
+def test_r14_up_fails_before_calling_docker_when_the_compose_file_is_not_there(tmp_path):
+    docker = Docker()
+    one = _compose(docker, tmp_path)
+    (tmp_path / "compose.yaml").unlink()
+    with pytest.raises(ServiceError) as caught:
+        one.up()
+    assert caught.value.kind == "compose_invalid" and "the compose file compose.yaml isn't there" in str(caught.value)
+    assert docker.commands == []
+
+
+def test_r14_up_fails_the_same_way_when_the_compose_file_is_a_folder(tmp_path):
+    docker = Docker()
+    one = _compose(docker, tmp_path)
+    (tmp_path / "compose.yaml").unlink()
+    (tmp_path / "compose.yaml").mkdir()
+    with pytest.raises(ServiceError) as caught:
+        one.up()
+    assert caught.value.kind == "compose_invalid" and docker.commands == []
+
+
 # --- the real runner, on a command that isn't Docker ---------------------------------------------------------------
 
 def test_r12_the_runner_gives_the_exit_code_and_everything_printed(tmp_path):
@@ -329,6 +350,7 @@ def test_r12_the_runner_raises_for_a_missing_program_and_a_slow_one(tmp_path):
 
 def test_r12_compose_uses_the_leads_environment_unless_given_one(tmp_path, monkeypatch):
     monkeypatch.setenv("ITS_TEST_MARK", "here")
+    (tmp_path / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
     docker = Docker()
     Compose(tmp_path, Services("compose.yaml", ("db",)), "its-x", run=docker).up()
     assert docker.ran[0][2]["ITS_TEST_MARK"] == "here" and docker.ran[0][2]["DB_PORT"] == "0"
@@ -340,6 +362,7 @@ def test_r12_what_was_asked_for_and_what_was_found_cant_be_changed_in_place(tmp_
         Services("compose.yaml", ("db",)).start = ("other",)  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
         DB_PORT.published = 1  # type: ignore[misc]
+    (tmp_path / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
     docker = Docker()
     named = Compose(folder=tmp_path, services=Services("compose.yaml", ("db",)), project="its-x", run=docker,
                     environment={})
