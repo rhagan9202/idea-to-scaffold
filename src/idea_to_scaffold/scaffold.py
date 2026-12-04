@@ -51,6 +51,14 @@ def gate_block(pkg: Package) -> str:
     )
 
 
+SERVICES_BLOCK = (
+    "  # The containers the gate starts before its checks and removes after (compose.yaml): every run gets a database\n"
+    "  # of its own, empty, and a check reaches it at DB_HOST and DB_PORT. Docker has to be running for done, land and\n"
+    "  # gate. Once the api has migrations, name the command that runs them: it runs first, on the empty database.\n"
+    "  services:\n    compose: compose.yaml\n    start: [db]\n"
+    "    # migrate: {command: \"uv run alembic upgrade head\", folder: apps/api}\n"
+)
+
 ORACLE_BLOCK = (
     "  # The held-out tests run as an oracle: from a folder outside the tree, in an environment of their own, driving\n"
     "  # the program through commands.entry (its_oracle.run) and never importing its code, so nothing in a branch\n"
@@ -474,6 +482,8 @@ def scaffold(
                                    "enforce")
         manifest = root / "docs/planning/package.yaml"
         text = manifest.read_text(encoding="utf-8")
+        if pkg.components.items:  # the scaffold wrote them a compose.yaml (`_render_components`)
+            block += SERVICES_BLOCK
         # A repository of components has no one program for an oracle's held-out tests to drive.
         oracle = {} if pkg.components.items else oracle_commands(pkg.get("stack.language"), pkg.slug.replace("-", "_"))
         if oracle:
