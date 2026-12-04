@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from .locking import replace
 from .package import Package
 from .view import backlog_payload
 
@@ -22,6 +23,6 @@ def write_backlog_json(pkg: Package) -> Path:
     path = pkg.path_of(BACKLOG_JSON)
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")  # written whole, then swapped in: never half a file
     temp.write_text(json.dumps(backlog_payload(pkg), indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    os.replace(temp, path)
+    replace(temp, path)
     return path
 
