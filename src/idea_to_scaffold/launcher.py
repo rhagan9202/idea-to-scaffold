@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 
 VARIABLE = "ITS_APP"
 NOT_READY = 69      # a program didn't answer at its address in time, or ended before it did
@@ -89,8 +89,8 @@ def start(program: Mapping[str, Any], environ: Mapping[str, str], wrap: list[str
           log: Path) -> subprocess.Popen[bytes]:
     """Start one program in a process group of its own, its output in `log`. Raises OSError."""
     env = program_env(environ)
-    group: dict[str, Any] = ({"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} if os.name == "nt"
-                             else {"start_new_session": True})
+    windows = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}  # mutation: ok, Windows only
+    group: dict[str, Any] = windows if os.name == "nt" else {"start_new_session": True}
     with log.open("wb") as sink:
         if wrap is not None:  # the nested sandbox runs the command it is given in the environment
             env.update({key: environ[key] for key in SANDBOX if key in environ})
@@ -116,7 +116,7 @@ def answer(url: str, timeout: float = ANSWER) -> str | None:
         return str(reason or exc) or type(exc).__name__
 
 
-def wait_ready(program: Mapping[str, Any], proc: subprocess.Popen[bytes], *, ask: Callable[[str], str | None] = answer,
+def wait_ready(program: Mapping[str, Any], proc: subprocess.Popen[bytes], ask: Callable[[str], str | None] = answer,
                clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> str | None:
     """None once `program` answers at its address, else why it never did: it ended, or its time ran out."""
     name, url, wait = program["name"], program["ready"], float(program["wait"])
@@ -138,7 +138,8 @@ def stop(procs: list[subprocess.Popen[bytes]]) -> None:
     if os.name == "nt":
         for proc in procs:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=False)  # mutation: ok, Windows only
             proc.wait()
         return
     for proc in procs:
@@ -175,11 +176,18 @@ def show(say: Say, name: str, log: Path) -> None:
 
 
 def _say(text: str) -> None:
-    print(text, flush=True)
+    print(text, flush=True)  # mutation: ok, flushed at exit all the same; this keeps it ahead of what follows
 
 
-def _ended(signum: int, frame: object) -> NoReturn:
-    raise SystemExit(128 + signum)
+_starting: dict[str, int | None] = {"held": None}  # set while a program is being started: {"held": 0}, then the signal
+
+
+def _ended(signum: int, frame: object) -> None:
+    """Asked to end: leave at once, stopping the programs on the way, unless one is being started, which mustn't be
+    lost between its start and the list of what to stop; then leave as soon as it is on the list."""
+    if _starting["held"] is None:
+        raise SystemExit(128 + signum)
+    _starting["held"] = signum
 
 
 def main(environ: Mapping[str, str] | None = None, say: Say = _say) -> int:
@@ -200,12 +208,17 @@ def main(environ: Mapping[str, str] | None = None, say: Say = _say) -> int:
                     say(f"[its] app: {name}'s folder {program['cwd']} isn't in the tree")
                     return BAD_SETTINGS
                 log = Path(folder) / f"{len(logs)}.log"
+                _starting["held"] = 0
                 try:
-                    proc = start(program, environ, asked["wrap"], log)
+                    procs.append(start(program, environ, asked["wrap"], log))
                 except OSError as exc:
                     say(f"[its] app: {name} couldn't be started: {exc}")
                     return NOT_READY
-                procs.append(proc)
+                finally:
+                    signum, _starting["held"] = _starting["held"], None
+                if signum:
+                    raise SystemExit(128 + signum)
+                proc = procs[-1]
                 logs.append((name, log))
                 why = wait_ready(program, proc)
                 if why is not None:

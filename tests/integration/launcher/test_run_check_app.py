@@ -282,7 +282,7 @@ def test_r9_the_command_the_check_runs_is_the_launcher_under_the_gates_python(tr
     env: dict[str, str] = {}
     command = launched("pnpm exec playwright test", [Program("web", "vite", "http://127.0.0.1:5173/", "apps/web", 5)],
                        tree, env, tmp_path, [])
-    assert command == f"{sys.executable} -I {tmp_path / 'launcher.py'}"
+    assert command == f"exec {sys.executable} -I {tmp_path / 'launcher.py'}"
     assert (tmp_path / "launcher.py").read_text() == Path(launcher.__file__).read_text()
     assert json.loads(env["ITS_APP"]) == {
         "programs": [{"name": "web", "command": "vite", "cwd": str(tree / "apps/web"),
@@ -308,4 +308,4 @@ def test_r9_a_launcher_in_a_folder_with_a_space_is_quoted_for_the_shell_and_runs
     folder.mkdir()
     env: dict[str, str] = {}
     command = launched("exit 7", [Program("web", "true", "http://127.0.0.1:5173/")], tree, env, folder, [])
-    assert command == shlex.join([sys.executable, "-I", str(folder / "launcher.py")]) and "'" in command
+    assert command == "exec " + shlex.join([sys.executable, "-I", str(folder / "launcher.py")]) and "'" in command

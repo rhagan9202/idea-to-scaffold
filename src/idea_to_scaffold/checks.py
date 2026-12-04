@@ -345,7 +345,7 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
     finally:
         for made in (folder, started):
             if made is not None:
-                shutil.rmtree(made, ignore_errors=True)
+                shutil.rmtree(made, ignore_errors=True)  # mutation: ok, a folder that won't go changes no result
 
 
 def launched(command: str, app: Sequence[Program], cwd: Path, env: dict[str, str], folder: Path,
@@ -361,7 +361,9 @@ def launched(command: str, app: Sequence[Program], cwd: Path, env: dict[str, str
     env[launcher.VARIABLE] = json.dumps({"programs": programs, "command": command,
                                          "wrap": prefix(list(hide), nested=True) if hide else None})
     argv = [sys.executable, "-I", str(script)]
-    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+    # `exec`: the launcher takes the shell's place, so a check that runs out of time waits for the launcher to stop
+    # the programs (`kill_tree` kills what is left of the group once the process it started is gone)
+    return subprocess.list2cmdline(argv) if os.name == "nt" else "exec " + shlex.join(argv)
 
 
 def run_command(command: str, cwd: Path, env: dict[str, str], timeout: float, *,

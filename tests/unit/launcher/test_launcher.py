@@ -188,7 +188,8 @@ def test_r9_an_address_nothing_listens_at_is_not_ready(served):
         taken.bind(("127.0.0.1", 0))
         port = taken.getsockname()[1]
     why = launcher.answer(f"http://127.0.0.1:{port}/")
-    assert why and "refused" in why.lower()
+    # Windows doesn't refuse at once: the connection is given up on when the time to answer is over
+    assert why and ("refused" in why.lower() or (os.name == "nt" and "timed out" in why.lower()))
 
 
 def test_r9_an_address_that_is_not_one_is_not_ready():
@@ -522,3 +523,43 @@ def test_r9_the_launcher_uses_nothing_but_the_standard_library():
     imported = {line.split()[1].split(".")[0] for line in source.splitlines() if line.startswith(("import ", "from "))}
     assert imported <= {"__future__", "json", "os", "signal", "subprocess", "sys", "tempfile", "time", "urllib",
                         "collections", "pathlib", "typing"}
+
+
+# --- asked to end while a program is being started -----------------------------------------------------------------
+
+def test_r9_asked_to_end_the_launcher_leaves_at_once():
+    with pytest.raises(SystemExit) as left:
+        launcher._ended(15, None)
+    assert left.value.code == 128 + 15
+
+
+@POSIX
+def test_r9_asked_to_end_while_a_program_starts_the_launcher_stops_that_program_too(site, monkeypatch):
+    started: list[subprocess.Popen] = []
+    real = launcher.start
+
+    def start(*args: object) -> subprocess.Popen:
+        proc = real(*args)                    # the program is running, and not yet on the list of what to stop
+        started.append(proc)
+        launcher._ended(signal.SIGTERM, None)  # the gate's TERM arrives here: it is held, not raised
+        return proc
+    monkeypatch.setattr(launcher, "start", start)
+    with pytest.raises(SystemExit) as left:
+        _run([site], "exit 0", monkeypatch)
+    assert left.value.code == 128 + signal.SIGTERM
+    assert len(started) == 1 and started[0].poll() is not None  # stopped, and waited for
+    assert launcher._starting == {"held": None}
+
+
+def test_r9_a_program_that_cant_be_started_leaves_nothing_held(site, monkeypatch):
+    def refuse(*args: object) -> None:
+        raise OSError("no more processes")
+    monkeypatch.setattr(launcher, "start", refuse)
+    assert _run([site], "exit 0", monkeypatch)[0] == launcher.NOT_READY
+    assert launcher._starting == {"held": None}
+    with pytest.raises(SystemExit):
+        launcher._ended(15, None)
+
+
+def test_r9_a_program_started_without_being_asked_to_end_runs_the_tests(site, monkeypatch):
+    assert _run([site], "exit 4", monkeypatch)[0] == 4 and launcher._starting == {"held": None}

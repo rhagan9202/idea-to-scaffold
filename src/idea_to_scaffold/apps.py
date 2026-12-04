@@ -96,7 +96,7 @@ def parse_program(name: object, written: object) -> tuple[Program | None, list[s
         problems.append(f"{where}.wait {wrong}")
     if problems:
         return None, problems
-    assert isinstance(command, str) and isinstance(wait, (int, float))
+    assert isinstance(command, str) and isinstance(wait, (int, float))  # mutation: ok, for the type checker
     return Program(name, command.strip(), str(written["ready"]).strip(), folder, float(wait)), []
 
 
