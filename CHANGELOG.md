@@ -107,6 +107,14 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   from the held-out store to a folder outside the checked tree (`gate.acceptance_run: black-box`) and names it in
   `ITS_HELD_OUT`, which the runner's config reads. Until the gate reads Playwright's report, the check passes or
   fails on the runner's exit code.
+- The gate starts the app for the held-out tests: `gate.app` names its programs (the API and the web app), each
+  with the command that starts it, the folder it runs in and the address that answers once it is ready
+  (`web: {command: "pnpm exec vite --port 5173 --strictPort", folder: apps/web, ready: "http://127.0.0.1:5173/"}`).
+  For the `acceptance` check, and no other, the gate starts them in the order written, in the check's sandbox,
+  waits for each to answer (60 seconds unless `wait` says otherwise), runs the tests and stops them. A program
+  that ends or never answers fails the check before any test runs (`app_not_ready`), with the end of what it
+  printed; in CI that output is hidden with the tests' own. Sandboxed, the programs can't read the held-out
+  tests. `its validate` fails on an app that isn't well formed.
 - A new scaffold of a repository with components sets `gate.services` to start the `db` of the `compose.yaml` it
   writes, so its gate runs every check beside a database of its own from the first item on, and needs Docker
   running. A commented `migrate` line shows where the migration command goes once the api has one.

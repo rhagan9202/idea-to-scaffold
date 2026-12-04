@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import blocks, fit, gitx
+from .apps import parse_app
 from .backlog import RISKS, bad_touches, find_cycles, load_backlog, proposal_problems
 from .components import item_problems
 from .gate import Policy
@@ -94,6 +95,8 @@ def _check_manifest(pkg: Package, r: Report) -> None:
     gate = pkg.manifest.get("gate")
     r.errors.extend(f"package.yaml: {problem}"
                     for problem in parse_services(gate.get("services") if isinstance(gate, dict) else None)[1])
+    r.errors.extend(f"package.yaml: {problem}"
+                    for problem in parse_app(gate.get("app") if isinstance(gate, dict) else None)[1])
 
 
 def _check_links(pkg: Package, rel: str, body: str, r: Report, slug_cache: dict) -> None:

@@ -31,9 +31,11 @@ import shutil
 import stat
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import gitx, tamper
+from .apps import Program
 from .checks import Check, Settings, run_check
 from .sandbox import Sandbox, for_lead
 
@@ -53,14 +55,15 @@ class CheckRunner:
         self.box: Path | None = None  # the held-out tests' black-box folder: hidden from every check but theirs
 
     def run(self, check: Check, settings: Settings | None = None, *, ignore: list[str] = (),
-            black_box: Path | None = None, oracle: str | None = None, hide: list[Path] | tuple[Path, ...] = ()) -> dict:
+            black_box: Path | None = None, oracle: str | None = None, hide: list[Path] | tuple[Path, ...] = (),
+            app: Sequence[Program] = ()) -> dict:
         """`hide`: more folders the check mustn't see, in the sandbox; `box` is hidden from every check but the one
-        it is the black-box folder of."""
+        it is the black-box folder of. `app`: the programs to have running for it (`gate.app`)."""
         where = self.folder_of(check)
         if where is None:
             return no_folder(check)
         return run_check(check, where, settings, ignore=list(ignore), black_box=black_box, oracle=oracle,
-                         sandbox=self.sandbox, hide=[*hide, *self.hidden(black_box)])
+                         sandbox=self.sandbox, hide=[*hide, *self.hidden(black_box)], app=app)
 
     def folder_of(self, check: Check) -> Path | None:
         """Where `check` runs: the package folder, or its component's folder inside it (None when the tree has no

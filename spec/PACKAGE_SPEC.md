@@ -158,6 +158,12 @@ gate:                              # optional; the done gate's settings (workflo
     compose: compose.yaml          #   the compose file, from the repository root (this is the default)
     start: [db]                    #   the compose services to start and wait for
     migrate: "uv run alembic upgrade head"  #   optional; run once they are healthy, before any check: every gate run's database starts empty. Or {command: ..., folder: apps/api}
+  app:                             # optional; the programs the gate starts for the held-out tests (commands.acceptance) and stops afterwards, in this order. No other check gets them
+    api:                           #   a name: letters, digits, - and _
+      command: "uv run python -m app"          #   what starts it; it keeps running until the gate stops it
+      folder: apps/api                         #   optional; where it runs, from the package root (default: the root)
+      ready: "http://127.0.0.1:8000/health"    #   the address that answers with a success once it can be used: http, on this machine, with its port
+      wait: 60                                 #   optional; seconds it has to answer, 1 to 600 (default 60)
   require_review: false            # true: `its land` needs an approving `its review` of what it merges (workflow spec section 17)
   max_unreviewed: 3                # optional; `next` and `start` warn once this many finished items wait for the lead
   max_attempts: 2                  # tries an item gets before `its brief --retry` refuses (default 2)

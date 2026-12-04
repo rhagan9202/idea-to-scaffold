@@ -523,7 +523,8 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
             if migrate is not None and not runner.run(migrate, policy.run)["passed"]:
                 return None
             return runner.run(check, policy.run, black_box=box,
-                              oracle=pipeline.oracle_entry(policy) if box is not None else None)
+                              oracle=pipeline.oracle_entry(policy) if box is not None else None,
+                              app=pipeline.app_for(policy, check))
     except gitx.GitError:
         return None
     finally:
