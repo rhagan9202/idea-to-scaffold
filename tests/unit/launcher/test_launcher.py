@@ -638,7 +638,7 @@ def test_r9_a_log_folder_that_cant_be_removed_doesnt_change_what_the_launcher_en
             made.append(self.name)
 
         @classmethod
-XX
+        def _rmtree(cls, name, ignore_errors=False, **more):  # what tempfile calls to remove the folder
             if not ignore_errors:
                 raise PermissionError(32, "The process cannot access the file because it is being used", name)
     monkeypatch.setattr(launcher.tempfile, "TemporaryDirectory", Held)
