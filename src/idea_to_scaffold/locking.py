@@ -23,7 +23,8 @@ with it is hold it. Outside git it lives in the system temp folder, keyed by the
 
 The lock is re-entrant within a thread: a function that holds it can call another that takes it again. Every
 read-change-write of a state file holds it (`claims.update_json`, `trust`), and `write_json` writes through a temp
-file of its own, so two `its` commands at once can't lose each other's update.
+file of its own, so two `its` commands at once can't lose each other's update. The backlog and its mirror are
+written the same way, through the same rename (`replace`).
 """
 from __future__ import annotations
 
@@ -49,7 +50,8 @@ if TYPE_CHECKING:
 
 LOCK_WAIT_SECONDS = 60.0
 LOCK_NAME = "claims.lock"
-REPLACE_TRIES = 20  # renames onto a state file, 50 ms apart (Windows refuses one while a reader has the file open)
+REPLACE_TRIES = 20  # renames onto a file, 50 ms apart (Windows refuses one while a reader has the file open)
+REPLACE_PAUSE = 0.05
 
 _held = threading.local()
 
@@ -211,6 +213,20 @@ def holding_lock(pkg: Package) -> Iterator[None]:
         raise WorkError("locked", str(exc)) from None
 
 
+def replace(temp: str | os.PathLike[str], path: str | os.PathLike[str]) -> None:
+    """Rename `temp` onto `path`, the last step of every atomic write. On Windows the rename is refused
+    (PermissionError) while another process has `path` open, even just to read it, so it is tried again for up to
+    a second (`REPLACE_TRIES` times, `REPLACE_PAUSE` apart) before the error is let through."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_PAUSE)
+
+
 def write_json(path: Path, data: object) -> None:
     """Write `data` to `path` as JSON, atomically: through a temp file next to it that is this call's own (the pid
     and a random suffix), then a rename. On Windows a rename onto a file another process is reading fails for a
@@ -219,13 +235,6 @@ def write_json(path: Path, data: object) -> None:
     temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
         temp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-        for attempt in range(REPLACE_TRIES):
-            try:
-                os.replace(temp, path)
-                return
-            except PermissionError:
-                if attempt == REPLACE_TRIES - 1:
-                    raise
-                time.sleep(0.05)
+        replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)

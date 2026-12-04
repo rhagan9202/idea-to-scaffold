@@ -114,6 +114,8 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   (`tests/unit/`, `tests/integration/`), Hypothesis property tests, `mypy --strict` for new modules, and a CI job
   that holds the lines a pull request changed to 95% statement and branch coverage and mutation-tests them with the
   gate's own mutator (`tools/its_quality`).
+- On Windows, a write to `BACKLOG.md` or its mirror that meets a reader holding the file open is tried again for
+  up to a second, as status writes already were, instead of failing with a permission error.
 
 ## [0.9.0b1] - unreleased
 

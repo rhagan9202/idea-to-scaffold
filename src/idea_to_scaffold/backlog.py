@@ -23,7 +23,7 @@ from .ids import (
     strip_links,
     strip_strike,
 )
-from .locking import LockTimeout, package_lock
+from .locking import LockTimeout, package_lock, replace
 from .package import BACKLOG_STATUSES, Package
 
 BACKLOG = "planning/07-backlog.md"
@@ -276,7 +276,7 @@ def _atomic_write(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
-        os.replace(tmp, path)
+        replace(tmp, path)  # retried on Windows, where a reader of the backlog blocks the rename for a moment
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)

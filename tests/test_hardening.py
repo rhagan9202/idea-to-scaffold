@@ -65,8 +65,8 @@ def test_overlapping_worktree_starts_at_the_same_moment_never_both_win(repo: Pat
 def test_concurrent_status_writes_lose_nothing(mini: Path):
     ids = add_items(mini / "planning/07-backlog.md", 12)
     procs = [its("start", ident, str(mini), "--allow-overlap") for ident in ids]
-    codes = [p.communicate() and p.returncode for p in procs]
-    assert codes == [0] * len(ids)
+    results = [(p.returncode, out, err) for p in procs for out, err in [p.communicate()]]
+    assert [code for code, _, _ in results] == [0] * len(ids), [r for r in results if r[0] != 0]  # what each said
     assert all(status_in(mini, ident) == "in-progress" for ident in ids)
 
 
