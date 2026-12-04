@@ -126,7 +126,16 @@ API_CODE = '''def current(days: list[bool]) -> int:
         count += 1
     return count
 '''
-API_TEST = '''from streak_api.streak import current
+API_TEST = '''import os
+import socket
+
+from streak_api.streak import current
+
+
+def test_r12_the_database_the_scaffolds_gate_started_answers():
+    port = int(os.environ["DB_PORT"])
+    with socket.create_connection((os.environ["DB_HOST"], port), timeout=10) as db:
+        assert db.getpeername()[1] == port
 
 
 def test_fr_001_the_streak_counts_the_latest_run():

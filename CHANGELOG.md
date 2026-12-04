@@ -101,6 +101,9 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   file, or a file in a folder it builds an image from, is refused before any container starts
   (`services_changed`, waived with `its waive --test-changes`). Containers Docker couldn't remove are a warning
   that gives the command to remove them.
+- A new scaffold of a repository with components sets `gate.services` to start the `db` of the `compose.yaml` it
+  writes, so its gate runs every check beside a database of its own from the first item on, and needs Docker
+  running. A commented `migrate` line shows where the migration command goes once the api has one.
 - Each gate run starts with an empty, migrated database. Its containers and volumes are its own and are removed
   afterwards, so the database is always empty when it starts; `gate.services.migrate` names the command that
   brings it to the schema (`migrate: "uv run alembic upgrade head"`, or `{command: ..., folder: apps/api}`). The

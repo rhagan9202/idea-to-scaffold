@@ -12,8 +12,11 @@ import pytest
 import yaml
 
 from idea_to_scaffold.containers import BROWSER, PLAYWRIGHT, POSTGRES
-from idea_to_scaffold.package import templates_dir
-from idea_to_scaffold.scaffold import scaffold
+from idea_to_scaffold.gate import Policy
+from idea_to_scaffold.package import Package, templates_dir
+from idea_to_scaffold.scaffold import SERVICES_BLOCK, scaffold
+from idea_to_scaffold.services import Migrate, Services
+from idea_to_scaffold.validate import validate
 
 from .real import real_tools
 from .test_fullstack_scaffold import API, WEB, _components
@@ -55,6 +58,61 @@ def test_r11_the_browser_image_is_not_a_member_of_the_pnpm_workspace(plan, tmp_p
 def test_r11_a_scaffold_of_one_stack_has_no_compose_file(plan, tmp_path):
     root = scaffold(plan, tmp_path / "out", git=False).path
     assert not (root / "compose.yaml").exists() and not (root / "containers").exists()
+
+
+# --- the gate's containers (R12) -------------------------------------------------------------------------------------
+
+def _gate_section(root: Path) -> dict:
+    return yaml.safe_load((root / "docs/planning/package.yaml").read_text(encoding="utf-8"))["gate"]
+
+
+def test_r12_a_fullstack_scaffolds_gate_starts_the_database_of_its_compose_file(plan, tmp_path):
+    root = scaffold(_components(plan, WEB, API), tmp_path / "out", git=False).path
+    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db"]}
+    asked = Policy.of(Package.load(root).manifest, "test").services
+    assert asked == Services("compose.yaml", ("db",), None)
+    compose = yaml.safe_load((root / asked.compose).read_text(encoding="utf-8"))
+    assert set(asked.start) <= set(compose["services"])
+    assert "profiles" not in compose["services"]["db"]  # plain `up` starts it
+
+
+def test_r12_the_scaffolded_settings_are_valid_and_say_what_they_are_for(plan, tmp_path):
+    root = scaffold(_components(plan, WEB, API), tmp_path / "out", git=False).path
+    report = validate(Package.load(root))
+    assert not report.errors, report.errors
+    text = (root / "docs/planning/package.yaml").read_text(encoding="utf-8")
+    assert text.endswith(SERVICES_BLOCK) and text.count("\n  services:\n") == 1
+    assert "DB_HOST and DB_PORT" in SERVICES_BLOCK and "Docker has to be running" in SERVICES_BLOCK
+    assert '    # migrate: {command: "uv run alembic upgrade head", folder: apps/api}\n' in SERVICES_BLOCK
+
+
+def test_r12_the_migrate_line_a_scaffold_suggests_is_one_the_gate_accepts(plan, tmp_path):
+    root = scaffold(_components(plan, WEB, API), tmp_path / "out", git=False).path
+    manifest = root / "docs/planning/package.yaml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(text.replace("    # migrate:", "    migrate:"), encoding="utf-8")
+    assert not validate(Package.load(root)).errors
+    asked = Policy.of(Package.load(root).manifest, "test").services
+    assert asked.migrate == Migrate("uv run alembic upgrade head", "apps/api")
+
+
+def test_r12_a_repository_of_python_components_gets_the_same_settings(plan, tmp_path):
+    root = scaffold(_components(plan, API, names="api"), tmp_path / "out", git=False).path
+    assert (root / "compose.yaml").is_file()
+    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db"]}
+
+
+def test_r12_a_scaffold_of_one_stack_starts_no_containers(plan, tmp_path):
+    root = scaffold(plan, tmp_path / "out", git=False).path
+    assert "services" not in _gate_section(root)
+    assert Policy.of(Package.load(root).manifest, "test").services is None
+
+
+def test_r12_a_plan_with_a_gate_section_of_its_own_keeps_it(plan, tmp_path):
+    manifest = plan / "package.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "\ngate:\n  mutation: off\n", encoding="utf-8")
+    root = scaffold(_components(plan, WEB, API), tmp_path / "out", git=False).path
+    assert list(_gate_section(root)) == ["mutation"]
 
 
 # --- with real Docker ----------------------------------------------------------------------------------------------
