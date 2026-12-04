@@ -157,6 +157,7 @@ gate:                              # optional; the done gate's settings (workflo
   services:                        # optional; the containers done, land and gate start before their checks and remove after; a check reads DB_HOST and DB_PORT for a service named db
     compose: compose.yaml          #   the compose file, from the repository root (this is the default)
     start: [db]                    #   the compose services to start and wait for
+    migrate: "uv run alembic upgrade head"  #   optional; run once they are healthy, before any check: every gate run's database starts empty. Or {command: ..., folder: apps/api}
   require_review: false            # true: `its land` needs an approving `its review` of what it merges (workflow spec section 17)
   max_unreviewed: 3                # optional; `next` and `start` warn once this many finished items wait for the lead
   max_attempts: 2                  # tries an item gets before `its brief --retry` refuses (default 2)

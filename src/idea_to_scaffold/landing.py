@@ -518,6 +518,10 @@ def _on_base(tree: Path, here: Path, before: str, check: Check, folder: str, pol
                 setup = runner.setup(policy.commands["setup"], policy.run)
                 if not setup["passed"]:  # can't tell whether the check fails there: a flaky install isn't main's fault
                     return None
+            migrate = pipeline.migrate_check(policy, started)
+            # A database with no schema there shows nothing about whether the check itself fails.
+            if migrate is not None and not runner.run(migrate, policy.run)["passed"]:
+                return None
             return runner.run(check, policy.run, black_box=box,
                               oracle=pipeline.oracle_entry(policy) if box is not None else None)
     except gitx.GitError:

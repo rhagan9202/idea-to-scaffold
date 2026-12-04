@@ -36,7 +36,7 @@ from . import claims as cl
 from . import gate, gitx, heldout, judge, mutation, relay, services, tamper
 from .backlog import BacklogItem
 from .checks import RESULT_KINDS, Check, checks_for, result_findings
-from .components import ComponentCheck, component_checks, selection_for, suites
+from .components import ComponentCheck, Selection, component_checks, selection_for, suites
 from .gating import changed_tests, red_on_parent
 from .ids import META_FILES
 from .linker import link_package
@@ -135,6 +135,11 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
     with runner, started_services(pkg, policy, here, tree, bool(plan), inspection) as started:
         if isinstance(started, dict):  # the containers didn't start: the checks that need them don't run
             return verdict("check_failed", f"{services.CHECK} failed", checks=[started], held_out=held)
+        migrate = migrate_check(policy, started)
+        if migrate is not None:  # the database is empty: bring it to the schema first, as a check like the others
+            plan = [migrate, *plan]
+            owners = Selection([c for c in policy.components if c.path == migrate.folder], {}, None)
+            setups = [*setups, *(extra for extra in component_checks(owners, "setup") if extra not in setups)]
         outcome = _judge(pkg, ident, inspection, plan, runner, tree=tree, folder=folder, held=held,
                          acceptance=acceptance, done=done, ignore=ignore, keep_going=keep_going, red=red,
                          strength=strength, on_check=on_check, box=box, setups=setups)
@@ -145,6 +150,15 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
         if then is not None and outcome["passed"]:
             outcome["then"] = then(runner)
         return outcome
+
+
+def migrate_check(policy: gate.Policy, started: object) -> Check | None:
+    """The check that migrates the database the gate just started (`gate.services.migrate`), or None when the
+    package sets none or no container was started."""
+    wanted = policy.services.migrate if policy.services is not None else None
+    if wanted is None or started is None:
+        return None
+    return Check(services.MIGRATE, wanted.command, wanted.folder)
 
 
 def relay_works() -> bool:
