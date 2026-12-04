@@ -6,6 +6,10 @@
 //
 // Where the gate started the browser's container, BROWSER_HOST and BROWSER_PORT name it and the tests drive that
 // browser. Playwright here is pinned to the version of that image (containers/browser): another release is refused.
+//
+// The gate starts the web app beside the tests (gate.app in package.yaml), at the address below: a test opens "/".
+// The browser is in a container and the app is not, so the browser's requests to this machine come through the
+// tests' own connection to it (exposeNetwork): the app needs no port open to the container.
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,5 +23,10 @@ export default defineConfig({
   outputDir: join(tmpdir(), "its-e2e-results"),
   forbidOnly: true,
   reporter: "list",
-  use: BROWSER_HOST && BROWSER_PORT ? { connectOptions: { wsEndpoint: "ws://" + BROWSER_HOST + ":" + BROWSER_PORT + "/" } } : {},
+  use: {
+    baseURL: "http://127.0.0.1:5173",
+    ...(BROWSER_HOST && BROWSER_PORT
+      ? { connectOptions: { wsEndpoint: "ws://" + BROWSER_HOST + ":" + BROWSER_PORT + "/", exposeNetwork: "<loopback>" } }
+      : {}),
+  },
 });

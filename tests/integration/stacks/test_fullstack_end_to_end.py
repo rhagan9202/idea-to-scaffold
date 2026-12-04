@@ -311,3 +311,42 @@ def test_r8_real_a_failing_held_out_playwright_test_keeps_the_item_from_landing(
     failed = [c["name"] for c in out["skipped"][0]["checks"] if not c["passed"]]
     assert failed == ["acceptance"], out
     assert git(root, "rev-parse", "main") == before
+
+
+# --- the page, in the browser's container (R9) -----------------------------------------------------------------------
+
+PAGE_SPEC = '''import { expect, test } from "@playwright/test";
+
+test("the page says it works", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "HEADING" })).toBeVisible({ timeout: 30000 });
+});
+'''
+
+
+@real_tools
+def test_r9_real_the_gate_starts_the_web_app_and_the_browsers_container_opens_its_page(started, capsys):
+    root, wt, _ = started
+    _held_out(root, capsys, PAGE_SPEC.replace("HEADING", "It works"))
+    _work(wt, WORK)
+    assert run_json(capsys, "done", "T-1.1", str(wt))[0] == 0
+    git(wt, "commit", "-qam", "done [T-1.1]")
+    code, out = run_json(capsys, "land", "T-1.1", "--dir", str(root))
+    assert code == 0, out
+    acceptance = next(c for c in out["landed"][0]["checks"] if c["name"] == "acceptance")
+    assert acceptance["passed"] and acceptance["app"] == ["web"], acceptance
+    assert acceptance["sandbox"] in ("on", "unavailable")
+    assert git(root, "status", "--porcelain") == ""
+
+
+@real_tools
+def test_r9_real_a_page_without_what_the_held_out_test_looks_for_keeps_the_item_from_landing(started, capsys):
+    root, wt, _ = started
+    _held_out(root, capsys, PAGE_SPEC.replace("HEADING", "Your streak"))
+    _work(wt, WORK)
+    assert run_json(capsys, "done", "T-1.1", str(wt))[0] == 0
+    git(wt, "commit", "-qam", "done [T-1.1]")
+    code, out = run_json(capsys, "land", "T-1.1", "--dir", str(root))
+    assert code == 7 and not out["landed"], out
+    failed = next(c for c in out["skipped"][0]["checks"] if c["name"] == "acceptance")
+    assert not failed["passed"] and failed["app"] == ["web"] and "app_not_ready" not in failed, failed

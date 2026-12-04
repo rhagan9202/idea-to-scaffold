@@ -42,6 +42,7 @@ NOT_READY = 69      # a program didn't answer at its address in time, or ended b
 BAD_SETTINGS = 78   # ITS_APP isn't what the gate writes, or a program's folder isn't in the tree
 POLL = 0.2          # seconds between two tries of an address
 ANSWER = 2.0        # seconds one try waits for an answer
+STOP_POLL = 0.05    # seconds between looks at whether the programs asked to stop are gone
 GRACE = 2.0         # seconds a program has to end after TERM, before KILL: less than a timed-out check gets
 SHOWN = 40          # lines of a program's output shown when it matters
 # What a program mustn't inherit: the runner's variables would have its report written by the code under test.
@@ -134,7 +135,9 @@ def wait_ready(program: Mapping[str, Any], proc: subprocess.Popen[bytes], ask: C
 
 
 def stop(procs: list[subprocess.Popen[bytes]]) -> None:
-    """Stop every program and what it started: TERM to each group, KILL to the ones still there after GRACE."""
+    """Stop every program and what it started: TERM to each group, KILL to what is still there after GRACE. A group
+    is waited for until nothing is left of it, not only its shell: a dev server asked to stop removes its lock and
+    closes its port, and killing it the moment its shell is gone would leave both for the next run to trip on."""
     if os.name == "nt":
         for proc in procs:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
@@ -145,14 +148,36 @@ def stop(procs: list[subprocess.Popen[bytes]]) -> None:
     for proc in procs:
         _signal(proc, signal.SIGTERM)
     end = time.monotonic() + GRACE
+    while _left(procs) and time.monotonic() < end:
+        time.sleep(STOP_POLL)
     for proc in procs:
-        try:
-            proc.wait(timeout=max(0.0, end - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            pass
-    for proc in procs:  # the shell may be gone while something it started isn't
         _signal(proc, signal.SIGKILL)
         proc.wait()
+
+
+def _left(procs: list[subprocess.Popen[bytes]]) -> bool:
+    """Whether anything is left of the programs' process groups. What has ended is collected first, the programs'
+    own shells and whatever this process was left to collect (in a sandbox it is the first process, so it is handed
+    everything a program started and left behind): until then an ended process still counts as one of its group."""
+    try:
+        while True:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+            if pid == 0:
+                break
+            for proc in procs:
+                if proc.pid == pid:
+                    proc.returncode = os.waitstatus_to_exitcode(status)
+    except ChildProcessError:
+        pass
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        return True
+    return False
 
 
 def _signal(proc: subprocess.Popen[bytes], sig: int) -> None:

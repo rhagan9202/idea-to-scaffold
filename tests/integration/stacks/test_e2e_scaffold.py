@@ -41,7 +41,7 @@ def test_r8_a_fullstack_scaffolds_gate_runs_the_held_out_tests_outside_the_tree(
     assert policy.acceptance_run == "black-box"
     assert policy.commands["acceptance"] == E2E_ACCEPTANCE and policy.commands["setup"] == E2E_SETUP
     text = (root / "docs/planning/package.yaml").read_text(encoding="utf-8")
-    assert text.endswith(E2E_BLOCK + SERVICES_BLOCK) and text.count("acceptance_run:") == 1
+    assert E2E_BLOCK + SERVICES_BLOCK in text and text.count("acceptance_run:") == 1
     assert "ITS_HELD_OUT" in E2E_BLOCK and "outside the tree" in E2E_BLOCK
 
 

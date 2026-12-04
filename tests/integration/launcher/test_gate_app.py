@@ -190,3 +190,65 @@ def test_r9_in_ci_an_app_that_doesnt_start_is_said_without_what_it_printed(repo,
     code, out = run_json(capsys, "gate", "HEAD", str(ci), "--base", "origin/main", "--show-held-out")
     shown = next(c for c in out["checks"] if c["name"] == "acceptance")
     assert "held_out_hidden" not in shown and "cannot import the routes" in shown["output"]
+
+
+# --- the app's components are set up ----------------------------------------------------------------------------------
+
+def _logs(log: Path, who: str) -> str:
+    code = (f"import pathlib; f = pathlib.Path({str(log)!r}); "
+            f"f.write_text((f.read_text() if f.exists() else '') + {who!r} + chr(10))")
+    return subprocess.list2cmdline([sys.executable, "-c", code])
+
+
+@pytest.fixture
+def components(repo: Path, remote: Path, with_app: int, tmp_path: Path) -> Path:  # noqa: F811
+    """`with_app`, with two components whose setups write their names to a log: `web` in the folder the app runs
+    in, `api` beside it. Returns the log."""
+    log = tmp_path / "setups.log"
+    path = repo / "docs/planning/package.yaml"
+    path.write_text(path.read_text() + "\ncomponents:\n" + "".join(
+        f"  {name}:\n    path: {folder}\n    language: python\n    commands:\n"
+        f"      setup: {json.dumps(_logs(log, name))}\n      test: \"true\"\n"
+        for name, folder in (("web", "src/streak"), ("api", "apps/api"))))
+    (repo / "apps/api").mkdir(parents=True)
+    (repo / "apps/api/keep.txt").write_text("x\n")
+    (repo / "src/streak/store.py").write_text(APP.format(page="Welcome back, Ada"))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "components, and the app on main")
+    git(repo, "push", "-q", "origin", "main")
+    return log
+
+
+def _ran(log: Path) -> list[str]:
+    return log.read_text().split() if log.exists() else []
+
+
+def test_r9_the_apps_component_is_set_up_though_the_branch_touched_another(repo, remote, components, tmp_path,  # noqa: F811
+                                                                          capsys):
+    from ...test_parallel import set_field
+    set_field(repo, "T-2.1", "Touches", "`apps/api/**`")
+    set_field(repo, "T-2.1", "Components", "api")
+    git(repo, "push", "-q", "origin", "main")
+    vendor_branch(remote, tmp_path, "claude/store", {"apps/api/app.py": "x = 1\n"}, message="feat: api [T-2.1]")
+    assert run_json(capsys, "adopt", "claude/store", "T-2.1", str(repo))[0] == 0
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert code == 0 and out["landed"], out
+    landed = out["landed"][0]
+    assert next(c for c in landed["checks"] if c["name"] == "acceptance")["app"] == ["web"]
+    assert sorted(set(_ran(components))) == ["api", "web"]  # and the app's component was set up all the same
+
+
+def test_r9_without_an_app_only_the_touched_components_are_set_up(repo, remote, components, tmp_path, capsys):  # noqa: F811
+    from ...test_parallel import set_field
+    path = repo / "docs/planning/package.yaml"
+    text = path.read_text()
+    line = next(ln for ln in text.splitlines() if ln.startswith("  app: "))
+    path.write_text(text.replace(line + "\n", ""))
+    git(repo, "commit", "-qam", "no app")
+    set_field(repo, "T-2.1", "Touches", "`apps/api/**`")
+    set_field(repo, "T-2.1", "Components", "api")
+    git(repo, "push", "-q", "origin", "main")
+    vendor_branch(remote, tmp_path, "claude/store", {"apps/api/app.py": "x = 1\n"}, message="feat: api [T-2.1]")
+    assert run_json(capsys, "adopt", "claude/store", "T-2.1", str(repo))[0] == 0
+    code, out = run_json(capsys, "land", "--dir", str(repo))
+    assert sorted(set(_ran(components))) == ["api"], out
