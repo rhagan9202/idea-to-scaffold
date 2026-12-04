@@ -247,7 +247,7 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
 
     `black_box` is the folder outside the tree that the held-out tests were copied to (`gate.acceptance_run:
     black-box`): `{held_out}` in the command names it (it is added at the end when the command doesn't say where),
-    `ITS_TREE` names the tree, and pytest runs with a config of the folder's own, no conftest.py above it, no
+    `ITS_TREE` names the tree and `ITS_HELD_OUT` the folder, and pytest runs with a config of the folder's own, no conftest.py above it, no
     cache and no plugins it would load from installed packages, so nothing in the branch is around the tests but
     the code they test (importable from the tree's `src/`, or the tree itself).
 
@@ -276,6 +276,7 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
         arg = subprocess.list2cmdline([black_box.as_posix()]) if os.name == "nt" else where
         command = command.replace(BLACK_BOX_TOKEN, arg) if BLACK_BOX_TOKEN in command else f"{command} {arg}"
         env["ITS_TREE"] = str(cwd)
+        env["ITS_HELD_OUT"] = str(black_box)  # for a runner told where its tests are by its config (Playwright)
         if oracle is None:
             source = cwd / "src"
             env["PYTHONPATH"] = os.pathsep.join(p for p in (str(source if source.is_dir() else cwd),

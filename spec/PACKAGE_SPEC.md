@@ -146,7 +146,7 @@ test_paths: ["tests/**"]           # optional; globs for test files the done gat
 gate:                              # optional; the done gate's settings (workflow spec section 17)
   acceptance_path: "tests/acceptance/"  # held-out tests (per item in <path>/<ID>/): hidden from agents, changes refused
   acceptance_source: store         # store (default): a briefed item's held-out tests must be in refs/its/held-out; folder allows the committed folder
-  acceptance_run: in-tree          # in-tree (default), black-box (from a folder outside the checked tree) or oracle (outside it, driving commands.entry, never importing the code); `its scaffold` writes oracle
+  acceptance_run: in-tree          # in-tree (default), black-box (from a folder outside the checked tree) or oracle (outside it, driving commands.entry, never importing the code); `its scaffold` writes oracle, and black-box for a repository of components, whose held-out tests are Playwright tests run from e2e/ (ITS_HELD_OUT names the folder)
   acceptance_remote: "https://..." # optional; a repository the agents can't read that holds the held-out store
   mutation: warn                   # off (the default) or warn: the test-strength check on the changed lines; `its scaffold` writes warn
   mutation_timeout: 120            # seconds the test-strength check may take in all (default 120)
