@@ -345,6 +345,8 @@ def _run(pkg: Package, ident: str, inspection: gate.Inspection, base: str, head:
         out["components"] = outcome["components"]
     if outcome.get("services"):
         out["services"] = outcome["services"]
+    if outcome.get("timing"):
+        out["timing"] = outcome["timing"]
     return out
 
 

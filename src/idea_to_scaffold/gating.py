@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from . import claims as cl
@@ -11,6 +12,7 @@ from . import gate, gitx, trust
 from .checks import (
     RESULT_KINDS,
     Check,
+    Settings,
     run_check,
 )
 from .components import Suite, suites
@@ -23,7 +25,7 @@ from .view import integration_branch, remote_of
 
 
 def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_command: str | None, *,
-                  hide: list[Path] = ()) -> dict | None:
+                  hide: list[Path] = (), settings: Callable[[], Settings] | None = None) -> dict | None:
     """Run the branch's new and changed tests against the code they forked from. A test that passes there doesn't
     show that the change does anything, so that is a finding (`tests_pass_on_parent`). Only a failed test counts as
     red: a run that fails only because the tests can't be collected on the parent (an ImportError of what the change
@@ -33,8 +35,11 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
     The parent is checked out in a throwaway worktree, the branch's versions of its changed test files are copied
     in, `commands.setup` runs, then the item's Verify command (or `commands.test` when Verify isn't a command). It
     passing is the finding; failing, or not running, is what a real change looks like. Returns what was run, or None
-    when the check is off or there is nothing to run."""
+    when the check is off or there is nothing to run. `settings` gives the settings each command runs with, asked
+    for as it starts (the gate cuts each one's time to what is left of the run's: `gate.time_limit`); the policy's
+    own when it isn't given."""
     policy = inspection.policy
+    current = settings or (lambda: policy.run)
     if policy.mode("tests_pass_on_parent") == "off" or not inspection.merge_base or not cl.in_git(pkg.root):
         return None
     kind = (inspection.planned.get("Kind") or "").strip().lower() if inspection.planned else ""
@@ -76,7 +81,7 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
                        git=True)
         setup = policy.commands.get("setup")
         if setup and setup.strip() != "true":
-            prepared = run_check(Check("setup", setup), here, policy.run, sandbox=box, network=True)
+            prepared = run_check(Check("setup", setup), here, current(), sandbox=box, network=True)
             if box is not None and box.refusal():
                 return {"ran": False, "reason": box.refusal(), "files": files, "command": command}
             if not prepared["passed"]:
@@ -87,10 +92,10 @@ def red_on_parent(pkg: Package, ident: str, inspection: gate.Inspection, verify_
             where = here / run.folder if run.folder else here
             if run.setup:
                 name = run.label.replace(":test", ":setup")
-                if not run_check(Check(name, run.setup), where, policy.run, sandbox=box, network=True)["passed"]:
+                if not run_check(Check(name, run.setup), where, current(), sandbox=box, network=True)["passed"]:
                     skipped.append((run, f"{name} failed on the parent"))
                     continue
-            ran.append((run, run_check(Check("verify", run.command), where, policy.run, sandbox=box)))
+            ran.append((run, run_check(Check("verify", run.command), where, current(), sandbox=box)))
     except gate.GateError as exc:
         return {"ran": False, "reason": str(exc), "files": files}
     finally:

@@ -114,6 +114,18 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   counted: Playwright runs none of them.
 - On Windows the app's launcher no longer ends with an error of its own when a program that is still ending holds
   its log open: the folder is left behind and the tests' exit code stands.
+- One gate run has a time limit: `gate.time_limit`, in seconds, covers the containers, setup, every check, red on
+  parent and the test-strength check together (`gate.timeout` is still one check's limit). Each step gets what is
+  left, so a check that is still running when the time is gone is stopped and says it was the run's limit; a run
+  that is out of time between steps fails with a check named `time_limit` that names what didn't run and where the
+  time went (`lint, acceptance didn't run. Where the time went: test 745 s, services 95 s, setup 61 s`). `its
+  scaffold` writes 900 (15 minutes); a package without the setting has no limit, and `its validate` fails on one
+  that isn't a number of seconds above 0. Every gate run now reports its time: `timing` in the JSON of `its gate`
+  and of a landed item (the limit, the run's seconds and each step's), `seconds` on each check, and a `time:` line
+  in what `its gate` prints. In CI a held-out check that was stopped now says which limit stopped it; before, it
+  read as failing tests. When `its land` has a check stopped by the run's limit it doesn't run that check again on
+  the integration branch, and the checks land runs after the item's own (re-verifying other done items) are not
+  counted in the limit.
 - The gate starts the app for the held-out tests: `gate.app` names its programs (the API and the web app), each
   with the command that starts it, the folder it runs in and the address that answers once it is ready
   (`web: {command: "pnpm exec vite --port 5173 --strictPort", folder: apps/web, ready: "http://127.0.0.1:5173/"}`).

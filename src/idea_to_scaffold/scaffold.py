@@ -49,6 +49,9 @@ def gate_block(pkg: Package) -> str:
         + "  # The test-strength check: land and gate try small wrong versions of the lines a branch changed, and note\n"
         "  # (never refuse) the ones the item's Verify doesn't catch. off turns it off; mutation_timeout caps it.\n"
         "  mutation: warn\n  mutation_timeout: 120\n"
+        "  # The seconds one gate run may take in all (containers, setup, every check). At the limit the run is stopped\n"
+        "  # and fails with a check named time_limit that says where the time went. timeout is one check's limit.\n"
+        "  time_limit: 900\n"
     )
 
 

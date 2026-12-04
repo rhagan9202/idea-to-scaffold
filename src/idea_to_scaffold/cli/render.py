@@ -623,6 +623,8 @@ def gate(out: Outcome, args: Namespace) -> None:
         print(f"  warning: {w['kind']}: {w['message']}")
     if p.get("strength"):
         print(f"  {_strength(p['strength'])}")
+    if p.get("timing"):
+        print(f"  {_timing(p['timing'])}")
     held = p.get("held_out")
     if held and held.get("runs"):
         how = " outside the tree (black-box)" if held.get("black_box") else ""
@@ -643,6 +645,14 @@ def _components(chosen: dict) -> str:
     left = [name for name in declared if name not in ran]
     return (f"components: {', '.join(ran)} ran {'its' if len(ran) == 1 else 'their'} checks"
             + (f"; {', '.join(left)} untouched" if left else ""))
+
+
+def _timing(timing: dict) -> str:
+    """One line on how long the gate's run took and where the time went, longest step first."""
+    limit = f" of the {timing['limit']:g} s it may take (gate.time_limit)" if timing.get("limit") else ""
+    steps = sorted(timing.get("steps") or [], key=lambda step: -step["seconds"])
+    where = ": " + ", ".join(f"{step['step']} {step['seconds']:g} s" for step in steps) if steps else ""
+    return f"time: {timing['seconds']:g} s{limit}{where}"
 
 
 def _strength(result: dict) -> str:
