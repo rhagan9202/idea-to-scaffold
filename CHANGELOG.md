@@ -101,12 +101,6 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   file, or a file in a folder it builds an image from, is refused before any container starts
   (`services_changed`, waived with `its waive --test-changes`). Containers Docker couldn't remove are a warning
   that gives the command to remove them.
-- Each gate run starts with an empty, migrated database. Its containers and volumes are its own and are removed
-  afterwards, so the database is always empty when it starts; `gate.services.migrate` names the command that
-  brings it to the schema (`migrate: "uv run alembic upgrade head"`, or `{command: ..., folder: apps/api}`). The
-  gate runs it once the containers are healthy, as the first check, named `migrate`. If it fails, the gate fails
-  and no other check runs. The component whose folder it runs in is set up first, even when the change touches
-  another component. `its land` migrates again when it re-runs a failing check on the integration branch.
 - A sandboxed check reaches the gate's containers and nothing else on the network. The ports they publish answer
   on loopback inside the sandbox, at the address the check was given, through a relay (`relay.py`) that carries
   only those ports; every other address is as unreachable as before. If the relay can't start, the check fails
