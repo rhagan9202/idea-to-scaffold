@@ -9,6 +9,8 @@ for `stack.language: typescript` with `stack.framework: react`.
   The root also gets `compose.yaml` (Postgres, and under the `e2e` profile the browser the end-to-end tests
   drive) and `containers/browser/`, the browser image's Dockerfile with Playwright pinned by a lockfile. The
   images and Playwright's version are in `containers.py`; the unit tests hold the lockfile to that version.
+  The root gets `e2e/` too, the end-to-end tests' runner: Playwright at the same version, a lockfile and a config
+  that takes its tests from the folder the gate names (`ITS_HELD_OUT`).
 - `${var}` placeholders are filled from `package.yaml`: `name`, `slug`, `summary`, `module` (slug with `_`),
   `runtime`, `runtime_nodot`, `cmd_setup`, `cmd_test`, `cmd_lint`, `cmd_run`.
 - A path segment named `__module__` is renamed to the module name, and a trailing `.tmpl` is dropped

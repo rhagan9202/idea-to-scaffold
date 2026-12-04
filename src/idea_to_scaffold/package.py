@@ -113,8 +113,16 @@ STACK_FIELDS["react"] = {**STACK_FIELDS["typescript"], "framework": "react"}  # 
 FULLSTACK = (("web", "apps/web", "typescript", "react"), ("api", "apps/api", "python", ""))
 STACK_FIELDS["fullstack"] = {"language": "typescript, python", "runtime": "22, 3.12", "framework": "react",
                              "package_manager": "pnpm, uv", "test": "vitest, pytest", "lint": "eslint, ruff"}
-FULLSTACK_COMMANDS = ('  setup: "true"   # each component has its own commands, under components\n'
-                      '  test: "true"\n  lint: "true"\n  run: ""')
+# The top-level commands of a full-stack plan: each component has its own, and the repository's are the end-to-end
+# tests' (R8), which Playwright runs from e2e/ (`templates/workspace/e2e/`). The runner isn't a member of the pnpm
+# workspace: it installs from its own lockfile.
+E2E_SETUP = "pnpm --dir e2e --ignore-workspace install --frozen-lockfile"
+E2E_ACCEPTANCE = "pnpm --dir e2e exec playwright test"
+FULLSTACK_COMMANDS = (f'  setup: "{E2E_SETUP}"   # the end-to-end tests\' runner; each component has its own '
+                      'commands, under components\n'
+                      '  test: "true"\n  lint: "true"\n'
+                      f'  acceptance: "{E2E_ACCEPTANCE}"   # the held-out end-to-end tests: its land and its gate run '
+                      'them\n  run: ""')
 COMPONENT_COMMANDS = ("setup", "test", "lint")  # a component's held-out tests have no command yet
 COMMAND_NOTES = {
     ("node", "test"): "the skeleton's test script leaves the held-out folder out",

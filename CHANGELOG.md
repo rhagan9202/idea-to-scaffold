@@ -101,6 +101,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   file, or a file in a folder it builds an image from, is refused before any container starts
   (`services_changed`, waived with `its waive --test-changes`). Containers Docker couldn't remove are a warning
   that gives the command to remove them.
+- The held-out tests of a repository with components are end-to-end tests that Playwright runs. A new scaffold has
+  the runner in `e2e/` (Playwright pinned to the browser image's version, with a lockfile), and `its new --stack
+  fullstack` sets `commands.setup` to install it and `commands.acceptance` to run it. The gate copies the tests
+  from the held-out store to a folder outside the checked tree (`gate.acceptance_run: black-box`) and names it in
+  `ITS_HELD_OUT`, which the runner's config reads. Until the gate reads Playwright's report, the check passes or
+  fails on the runner's exit code.
 - A new scaffold of a repository with components sets `gate.services` to start the `db` of the `compose.yaml` it
   writes, so its gate runs every check beside a database of its own from the first item on, and needs Docker
   running. A commented `migrate` line shows where the migration command goes once the api has one.

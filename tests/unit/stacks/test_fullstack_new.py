@@ -10,6 +10,8 @@ from idea_to_scaffold.backlog import load_backlog
 from idea_to_scaffold.cli import main
 from idea_to_scaffold.components import Component, parse_components
 from idea_to_scaffold.package import (
+    E2E_ACCEPTANCE,
+    E2E_SETUP,
     FULLSTACK,
     STACKS,
     Package,
@@ -52,8 +54,11 @@ def test_r2_each_component_has_a_skeleton_and_that_skeletons_commands():
         assert "acceptance" not in component.commands  # nothing runs a component's held-out tests yet
 
 
-def test_r2_a_fullstack_plan_has_no_commands_of_its_own_to_run(manifest):
-    assert manifest["commands"] == {"setup": "true", "test": "true", "lint": "true", "run": ""}
+def test_r8_a_fullstack_plans_own_commands_are_the_end_to_end_tests(manifest):
+    assert manifest["commands"] == {"setup": "pnpm --dir e2e --ignore-workspace install --frozen-lockfile",
+                                    "test": "true", "lint": "true",
+                                    "acceptance": "pnpm --dir e2e exec playwright test", "run": ""}
+    assert (E2E_SETUP, E2E_ACCEPTANCE) == (manifest["commands"]["setup"], manifest["commands"]["acceptance"])
 
 
 def test_r2_a_fullstack_plans_stack_names_both_languages(manifest):

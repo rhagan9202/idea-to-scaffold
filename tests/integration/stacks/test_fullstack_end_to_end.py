@@ -11,7 +11,7 @@ import yaml
 
 from idea_to_scaffold import blocks
 from idea_to_scaffold.cli import main
-from idea_to_scaffold.package import Package, fullstack_backlog, new_package
+from idea_to_scaffold.package import E2E_SETUP, Package, fullstack_backlog, new_package
 from idea_to_scaffold.scaffold import scaffold
 
 from ...test_landing import git_identity  # noqa: F401 - fixture
@@ -84,10 +84,14 @@ def test_r2_a_fullstack_scaffold_has_both_components_and_nothing_of_one_stack_at
     assert not [w for w in result.warnings if "skeleton" in w or "uv.lock" in w], result.warnings
 
 
-def test_r2_a_fullstack_scaffolds_ci_runs_only_the_components_commands(fullstack_plan, tmp_path, capsys):
+def test_r2_a_fullstack_scaffolds_ci_runs_the_components_commands_after_the_runners_setup(fullstack_plan, tmp_path,
+                                                                                         capsys):
     root = scaffold(fullstack_plan, tmp_path / "out", git=False).path
-    steps = yaml.safe_load((root / CI).read_text())["jobs"]["test"]["steps"]
-    assert [(s["name"], s["run"], s["working-directory"]) for s in steps if "run" in s and s["run"] != "corepack enable"] == [
+    steps = [s for s in yaml.safe_load((root / CI).read_text())["jobs"]["test"]["steps"]
+             if "run" in s and s["run"] != "corepack enable"]
+    assert steps[0] == {"run": E2E_SETUP}  # R8: the end-to-end runner, from the root; CI never runs the tests
+    assert not [s for s in steps if "playwright" in s["run"]]
+    assert [(s["name"], s["run"], s["working-directory"]) for s in steps[1:]] == [
         ("web: setup", "pnpm install --frozen-lockfile", "apps/web"),
         ("web: lint", "pnpm typecheck && pnpm lint", "apps/web"),
         ("web: test", "pnpm test", "apps/web"),
@@ -102,7 +106,8 @@ def test_r2_a_fullstack_scaffolds_ci_runs_only_the_components_commands(fullstack
 def test_r2_a_fullstack_scaffold_tells_agents_only_commands_that_run_something(fullstack_plan, tmp_path):
     root = scaffold(fullstack_plan, tmp_path / "out", git=False).path
     lines = blocks.command_lines(Package.load(root))
-    assert lines[0] == "- **web** (`apps/web`, typescript, react), from that folder:"
+    assert lines[0] == f"- **Setup:** `{E2E_SETUP}`"
+    assert lines[1] == "- **web** (`apps/web`, typescript, react), from that folder:"
     assert not [line for line in lines if "`true`" in line or "``" in line]
     for rel in ("AGENTS.md", "HANDOFF.md"):
         assert "\n".join([blocks.MD_START, *lines, blocks.MD_END]) in (root / rel).read_text(), rel
@@ -188,8 +193,9 @@ def test_r2_real_start_installs_both_components_from_their_shipped_lockfiles(sta
     root, wt, out = started
     setup = out["setup"]
     assert setup["passed"], setup
-    assert [step["name"] for step in setup["steps"]] == ["web:setup", "api:setup"]
+    assert [step["name"] for step in setup["steps"]] == ["setup", "web:setup", "api:setup"]
     assert (wt / "apps/web/node_modules").is_dir() and (wt / "apps/api/.venv").is_dir()
+    assert (wt / "e2e/node_modules/@playwright/test").is_dir()  # R8: the end-to-end runner, from its own lockfile
     assert setup["lockfiles"] == []  # the lockfiles were committed by the scaffold, and setup left them alone
     assert git(wt, "status", "--porcelain") == ""
 
@@ -243,3 +249,65 @@ def test_r2_real_the_scaffolds_own_ci_commands_pass_in_a_fresh_clone(fullstack_p
         assert done.returncode == 0, (step["name"], done.stdout + done.stderr)
     assert git(clone, "status", "--porcelain") == ""
     assert main(["validate", str(clone)]) == 0
+
+
+# --- the held-out end-to-end tests, with real Playwright (R8) -----------------------------------------------------
+
+SPEC = '''import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+import { expect, test } from "@playwright/test";
+
+test("the streak is in the tree, and this test is not", () => {
+  const tree = resolve(process.env.ITS_TREE!);
+  expect(existsSync(join(tree, "apps/web/src/Streak.tsx"))).toBe(EXPECTED);
+  expect(resolve(__dirname).startsWith(tree)).toBe(false);
+  expect(resolve(__dirname).startsWith(resolve(process.env.ITS_HELD_OUT!))).toBe(true);
+});
+'''
+
+
+def _held_out(root: Path, capsys, spec: str) -> None:
+    """Store `spec` as T-1.1's held-out end-to-end test, as the lead does on the integration branch."""
+    file = root / "tests/acceptance/T-1.1/streak.spec.ts"
+    file.parent.mkdir(parents=True)
+    file.write_text(spec, encoding="utf-8")
+    code, out = run_json(capsys, "heldout", "add", "T-1.1", "--dir", str(root))
+    assert code == 0 and out["stored"] == ["T-1.1/streak.spec.ts"], out
+    assert not file.exists() and git(root, "status", "--porcelain") == ""  # in the store, and nowhere in the tree
+
+
+@real_tools
+def test_r8_real_a_held_out_playwright_test_runs_from_outside_the_tree_when_the_item_lands(started, capsys):
+    root, wt, _ = started
+    _held_out(root, capsys, SPEC.replace("EXPECTED", "true"))
+    assert not (wt / "tests/acceptance").exists()  # hidden from the agent's worktree
+    _work(wt, WORK)
+    code, done = run_json(capsys, "done", "T-1.1", str(wt))
+    assert code == 0 and [c["name"] for c in done["checks"]] == CHECKS, done  # the agent's own run has no such check
+    git(wt, "commit", "-qam", "done [T-1.1]")
+    code, out = run_json(capsys, "land", "T-1.1", "--dir", str(root))
+    assert code == 0, out
+    landed = out["landed"][0]
+    held = landed["held_out"]
+    assert held["black_box"] and held["included"] == ["T-1.1"] and held["store"] == ["T-1.1"], held
+    acceptance = next(c for c in landed["checks"] if c["name"] == "acceptance")
+    assert acceptance["passed"] and acceptance["command"] == "pnpm --dir e2e exec playwright test", acceptance
+    assert acceptance["sandbox"] in ("on", "unavailable")
+    assert not list((root / "tests").rglob("*.spec.ts")) and not (root / "e2e/tests").exists()
+    assert git(root, "status", "--porcelain") == ""
+
+
+@real_tools
+def test_r8_real_a_failing_held_out_playwright_test_keeps_the_item_from_landing(started, capsys):
+    root, wt, _ = started
+    _held_out(root, capsys, SPEC.replace("EXPECTED", "false"))
+    _work(wt, WORK)
+    assert run_json(capsys, "done", "T-1.1", str(wt))[0] == 0
+    git(wt, "commit", "-qam", "done [T-1.1]")
+    before = git(root, "rev-parse", "main")
+    code, out = run_json(capsys, "land", "T-1.1", "--dir", str(root))
+    assert code == 7 and not out["landed"], out
+    failed = [c["name"] for c in out["skipped"][0]["checks"] if not c["passed"]]
+    assert failed == ["acceptance"], out
+    assert git(root, "rev-parse", "main") == before

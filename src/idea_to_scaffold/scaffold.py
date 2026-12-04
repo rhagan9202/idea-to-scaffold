@@ -59,6 +59,12 @@ SERVICES_BLOCK = (
     "    # migrate: {command: \"uv run alembic upgrade head\", folder: apps/api}\n"
 )
 
+E2E_BLOCK = (
+    "  # The held-out tests are end-to-end tests (commands.acceptance runs Playwright from e2e/): they are copied to a\n"
+    "  # folder outside the tree and run from there (ITS_HELD_OUT names it), so nothing a branch adds sits beside them.\n"
+    "  acceptance_run: black-box\n"
+)
+
 ORACLE_BLOCK = (
     "  # The held-out tests run as an oracle: from a folder outside the tree, in an environment of their own, driving\n"
     "  # the program through commands.entry (its_oracle.run) and never importing its code, so nothing in a branch\n"
@@ -483,7 +489,7 @@ def scaffold(
         manifest = root / "docs/planning/package.yaml"
         text = manifest.read_text(encoding="utf-8")
         if pkg.components.items:  # the scaffold wrote them a compose.yaml (`_render_components`)
-            block += SERVICES_BLOCK
+            block += E2E_BLOCK + SERVICES_BLOCK
         # A repository of components has no one program for an oracle's held-out tests to drive.
         oracle = {} if pkg.components.items else oracle_commands(pkg.get("stack.language"), pkg.slug.replace("-", "_"))
         if oracle:
