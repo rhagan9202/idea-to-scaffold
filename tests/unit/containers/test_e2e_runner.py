@@ -64,5 +64,5 @@ def test_r8_the_config_has_nothing_the_scaffold_would_fill_in():
 
 
 def test_r8_the_commands_install_the_runner_from_its_lockfile_and_run_it_from_its_folder():
-    assert E2E_SETUP == "pnpm --dir e2e --ignore-workspace install --frozen-lockfile"
-    assert E2E_ACCEPTANCE == "pnpm --dir e2e exec playwright test"
+    assert E2E_SETUP == "cd e2e && pnpm install --ignore-workspace --frozen-lockfile"
+    assert E2E_ACCEPTANCE == "cd e2e && pnpm exec playwright test"

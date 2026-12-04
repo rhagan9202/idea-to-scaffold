@@ -115,9 +115,10 @@ STACK_FIELDS["fullstack"] = {"language": "typescript, python", "runtime": "22, 3
                              "package_manager": "pnpm, uv", "test": "vitest, pytest", "lint": "eslint, ruff"}
 # The top-level commands of a full-stack plan: each component has its own, and the repository's are the end-to-end
 # tests' (R8), which Playwright runs from e2e/ (`templates/workspace/e2e/`). The runner isn't a member of the pnpm
-# workspace: it installs from its own lockfile.
-E2E_SETUP = "pnpm --dir e2e --ignore-workspace install --frozen-lockfile"
-E2E_ACCEPTANCE = "pnpm --dir e2e exec playwright test"
+# workspace: it installs from its own lockfile. Both run from e2e/, where corepack finds the pnpm its package.json
+# names: started at the root, which has no package.json, corepack's own default pnpm refuses the runner's.
+E2E_SETUP = "cd e2e && pnpm install --ignore-workspace --frozen-lockfile"
+E2E_ACCEPTANCE = "cd e2e && pnpm exec playwright test"
 FULLSTACK_COMMANDS = (f'  setup: "{E2E_SETUP}"   # the end-to-end tests\' runner; each component has its own '
                       'commands, under components\n'
                       '  test: "true"\n  lint: "true"\n'

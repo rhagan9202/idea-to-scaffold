@@ -292,7 +292,7 @@ def test_r8_real_a_held_out_playwright_test_runs_from_outside_the_tree_when_the_
     held = landed["held_out"]
     assert held["black_box"] and held["included"] == ["T-1.1"] and held["store"] == ["T-1.1"], held
     acceptance = next(c for c in landed["checks"] if c["name"] == "acceptance")
-    assert acceptance["passed"] and acceptance["command"] == "pnpm --dir e2e exec playwright test", acceptance
+    assert acceptance["passed"] and acceptance["command"] == "cd e2e && pnpm exec playwright test", acceptance
     assert acceptance["sandbox"] in ("on", "unavailable")
     assert not list((root / "tests").rglob("*.spec.ts")) and not (root / "e2e/tests").exists()
     assert git(root, "status", "--porcelain") == ""

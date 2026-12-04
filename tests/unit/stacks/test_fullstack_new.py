@@ -55,9 +55,9 @@ def test_r2_each_component_has_a_skeleton_and_that_skeletons_commands():
 
 
 def test_r8_a_fullstack_plans_own_commands_are_the_end_to_end_tests(manifest):
-    assert manifest["commands"] == {"setup": "pnpm --dir e2e --ignore-workspace install --frozen-lockfile",
+    assert manifest["commands"] == {"setup": "cd e2e && pnpm install --ignore-workspace --frozen-lockfile",
                                     "test": "true", "lint": "true",
-                                    "acceptance": "pnpm --dir e2e exec playwright test", "run": ""}
+                                    "acceptance": "cd e2e && pnpm exec playwright test", "run": ""}
     assert (E2E_SETUP, E2E_ACCEPTANCE) == (manifest["commands"]["setup"], manifest["commands"]["acceptance"])
 
 
