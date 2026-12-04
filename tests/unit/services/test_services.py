@@ -61,9 +61,9 @@ def test_r12_the_compose_file_is_compose_yaml_unless_named():
 
 
 @pytest.mark.parametrize("written, problem", [
-    ("db", "gate.services must be a mapping (compose, start), not str"),
-    (["db"], "gate.services must be a mapping (compose, start), not list"),
-    ({"start": ["db"], "stop": []}, "gate.services.stop isn't a setting (compose, start)"),
+    ("db", "gate.services must be a mapping (compose, start, migrate), not str"),
+    (["db"], "gate.services must be a mapping (compose, start, migrate), not list"),
+    ({"start": ["db"], "stop": []}, "gate.services.stop isn't a setting (compose, start, migrate)"),
     ({}, "gate.services.start is required: the compose services a gate run starts"),
     ({"start": []}, "gate.services.start is required: the compose services a gate run starts"),
     ({"start": "db"}, "gate.services.start must be a list of service names, not str"),

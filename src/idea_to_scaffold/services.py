@@ -7,6 +7,12 @@
         compose: compose.yaml   # the compose file, from the repository root; this is the default
         start: [db]             # the compose services a gate run starts, and waits for
 
+`migrate` is optional: a command the gate runs once the services are healthy and before any check, as a check of
+its own named `migrate` (R13). Every gate run has containers and volumes of its own, removed afterwards, so the
+database it finds is always empty, and after `migrate` it has the schema of the code being checked:
+
+        migrate: {command: "uv run alembic upgrade head", folder: apps/api}   # or just the command
+
 `Compose` runs Docker Compose for one gate run: `up` starts the services under a project name of the run's own
 and returns when each is healthy, with the ports they publish; `down` removes the containers and their volumes.
 Each service is asked for any free port (`DB_PORT=0` for a service named `db`: the scaffold's compose file reads
@@ -34,7 +40,9 @@ import yaml
 
 from .components import clean_path
 
-SETTINGS = ("compose", "start")
+SETTINGS = ("compose", "start", "migrate")
+MIGRATE_SETTINGS = ("command", "folder")
+MIGRATE = "migrate"  # the name of the gate's check that brings the empty database to the schema
 DEFAULT_COMPOSE = "compose.yaml"
 _SERVICE = re.compile(r"[a-z0-9][a-z0-9_-]*", re.ASCII)
 UP_TIMEOUT = 300.0    # seconds for every service to be healthy: a first run pulls and builds the images
@@ -51,9 +59,16 @@ Run = Callable[[list[str], Path, dict[str, str], float], tuple[int, str]]
 
 
 @dataclass(frozen=True)
+class Migrate:
+    command: str       # what brings an empty database to the schema the code expects
+    folder: str = ""   # where it runs, as a component's path is written; "" for the package root
+
+
+@dataclass(frozen=True)
 class Services:
     compose: str             # the compose file, from the repository root
     start: tuple[str, ...]   # the compose services to start, in the order written
+    migrate: Migrate | None = None  # run once the services are healthy, before any check
 
 
 @dataclass(frozen=True)
@@ -103,7 +118,35 @@ def parse_services(written: object) -> tuple[Services | None, list[str]]:
                 problems.append(f"gate.services.start names {name} twice")
             else:
                 names.append(name)
-    return (None, problems) if problems else (Services(compose, tuple(names)), [])
+    migrate, wrong = parse_migrate(written.get("migrate"))
+    problems += wrong
+    return (None, problems) if problems else (Services(compose, tuple(names), migrate), [])
+
+
+def parse_migrate(written: object) -> tuple[Migrate | None, list[str]]:
+    """`gate.services.migrate`: a command, or a mapping with the command and the folder it runs in."""
+    where = "gate.services.migrate"
+    if written is None:
+        return None, []
+    if isinstance(written, str):
+        written = {"command": written}
+    if not isinstance(written, dict):
+        return None, [f"{where} must be a command, or a mapping ({', '.join(MIGRATE_SETTINGS)}), not {_kind(written)}"]
+    problems = [f"{where}.{key} isn't a setting ({', '.join(MIGRATE_SETTINGS)})"
+                for key in written if key not in MIGRATE_SETTINGS]
+    command = written.get("command")
+    if not isinstance(command, str) or not command.strip():
+        problems.append(f"{where}.command is required: the command that migrates the database")
+    elif "\n" in command or "\r" in command:
+        problems.append(f"{where}.command must be one line")
+    folder = ""
+    if written.get("folder") is not None:
+        folder, why = clean_path(written["folder"])
+        if why:
+            problems.append(f"{where}.folder {why}")
+    if problems or not isinstance(command, str):
+        return None, problems
+    return Migrate(command.strip(), folder), []
 
 
 def compose_command(file: str, project: str, *args: str) -> list[str]:
