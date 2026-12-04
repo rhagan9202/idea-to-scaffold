@@ -27,12 +27,13 @@ import dataclasses
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, judge, mutation, services, tamper
+from . import gate, gitx, heldout, judge, mutation, relay, services, tamper
 from .backlog import BacklogItem
 from .checks import RESULT_KINDS, Check, checks_for, result_findings
 from .components import ComponentCheck, component_checks, selection_for, suites
@@ -146,6 +147,11 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
         return outcome
 
 
+def relay_works() -> bool:
+    """Whether the sandbox's port relay can run here: where the sandbox itself can (Linux)."""
+    return sys.platform.startswith("linux")
+
+
 @contextlib.contextmanager
 def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path | None, wanted: bool,
               inspection: gate.Inspection | None = None) -> Iterator[list[services.Port] | dict | None]:
@@ -161,6 +167,7 @@ def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path |
     compose = services.Compose(top, policy.services, services.project_name(pkg.slug, secrets.token_hex(4)))
     before = policy.run
     created = True
+    bridge: relay.Bridge | None = None
     try:
         try:
             ports = compose.up()
@@ -168,10 +175,16 @@ def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path |
             created = exc.kind not in services.NOTHING_STARTED
             yield services.failed_check(exc, policy.services)
             return
-        policy.run = dataclasses.replace(before, values=(*before.values, *services.check_variables(ports).items()))
+        told = services.check_variables(ports)
+        if relay_works():  # a sandboxed check has no network: carry these ports, and only these, into its namespace
+            bridge = relay.Bridge(sorted({port.published for port in ports}))
+            told[relay.VARIABLE] = bridge.variable
+        policy.run = dataclasses.replace(before, values=(*before.values, *told.items()))
         yield ports
     finally:
         policy.run = before
+        if bridge is not None:
+            bridge.close()
         problem = compose.down() if created else None
         if problem and inspection is not None:
             inspection.add({"kind": "services_left_behind", "message": problem})

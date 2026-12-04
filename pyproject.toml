@@ -57,7 +57,8 @@ mypy_path = ["src", "tools"]
 explicit_package_bases = true
 files = ["tools/its_quality", "src/idea_to_scaffold/upgrade.py", "src/idea_to_scaffold/pin.py",
          "src/idea_to_scaffold/components.py", "src/idea_to_scaffold/workspace.py",
-         "src/idea_to_scaffold/containers.py", "src/idea_to_scaffold/services.py"]
+         "src/idea_to_scaffold/containers.py", "src/idea_to_scaffold/services.py",
+         "src/idea_to_scaffold/relay.py"]
 
 [[tool.mypy.overrides]]
 module = ["idea_to_scaffold", "idea_to_scaffold.*"]
@@ -65,7 +66,8 @@ ignore_errors = true
 
 [[tool.mypy.overrides]]  # the modules held to --strict: each new or rewritten one is added here and to `files`
 module = ["idea_to_scaffold.upgrade", "idea_to_scaffold.pin", "idea_to_scaffold.components",
-          "idea_to_scaffold.workspace", "idea_to_scaffold.containers", "idea_to_scaffold.services"]
+          "idea_to_scaffold.workspace", "idea_to_scaffold.containers", "idea_to_scaffold.services",
+          "idea_to_scaffold.relay"]
 ignore_errors = false
 
 [[tool.mypy.overrides]]

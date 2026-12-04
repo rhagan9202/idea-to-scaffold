@@ -861,7 +861,9 @@ or Codex in each; it never launches an agent itself.
     and when the check's shell ends the kernel kills whatever it left
     running, `setsid` or not); no network (only loopback) unless
     `gate.sandbox_network: true`, though setup keeps the network to install
-    dependencies; an empty, unreadable folder mounted over every state
+    dependencies, and the ports of the containers the gate started
+    (`gate.services`) answer on loopback there too (`relay.py`), and only
+    those; an empty, unreadable folder mounted over every state
     folder (the held-out store), the lead's repository, its git folder and
     the throwaway worktree, and, for every check but the held-out one, over
     the folder the held-out tests were copied to; and the command run as an

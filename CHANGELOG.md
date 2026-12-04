@@ -100,8 +100,11 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   says why, and runs no other check: Docker missing is a failure, never a skip. A branch that changes the compose
   file, or a file in a folder it builds an image from, is refused before any container starts
   (`services_changed`, waived with `its waive --test-changes`). Containers Docker couldn't remove are a warning
-  that gives the command to remove them. A sandboxed check has no network yet, so it can't reach them until the
-  next change.
+  that gives the command to remove them.
+- A sandboxed check reaches the gate's containers and nothing else on the network. The ports they publish answer
+  on loopback inside the sandbox, at the address the check was given, through a relay (`relay.py`) that carries
+  only those ports; every other address is as unreachable as before. If the relay can't start, the check fails
+  (exit 125) instead of running without its database.
 - `its brief` lists the checks of the components an item names, with the folder each runs in, and says that a
   change elsewhere runs more.
 

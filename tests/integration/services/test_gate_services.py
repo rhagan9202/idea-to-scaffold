@@ -253,7 +253,7 @@ def test_r12_the_checks_settings_are_as_they_were_once_the_containers_are_gone(s
     before = inspection.policy.run
     with pipeline.started_services(pkg, inspection.policy, served, None, True, inspection) as started:
         assert [p.service for p in started] == ["browser", "db"][1:]
-        assert inspection.policy.run.values == (("DB_HOST", "127.0.0.1"), ("DB_PORT", "32768"))
+        assert inspection.policy.run.values[:2] == (("DB_HOST", "127.0.0.1"), ("DB_PORT", "32768"))
         assert inspection.policy.run.env == before.env and inspection.policy.run.timeout == before.timeout
     assert inspection.policy.run is before and docker.commands[-1][0] == "down"
 
@@ -272,7 +272,7 @@ def test_r12_variables_the_gate_already_sets_are_kept_beside_the_containers(serv
     inspection = gate.Inspection(policy=gate.Policy.of(pkg.manifest, "main"))
     inspection.policy.run = dataclasses.replace(inspection.policy.run, values=(("KEPT", "1"),))
     with pipeline.started_services(pkg, inspection.policy, served, None, True, inspection):
-        assert inspection.policy.run.values == (("KEPT", "1"), ("DB_HOST", "127.0.0.1"), ("DB_PORT", "32768"))
+        assert inspection.policy.run.values[:3] == (("KEPT", "1"), ("DB_HOST", "127.0.0.1"), ("DB_PORT", "32768"))
 
 
 # --- a branch can't change what the containers are made from --------------------------------------------------------
@@ -372,3 +372,69 @@ def test_r12_with_no_inspection_to_tell_a_failed_teardown_is_dropped_not_raised(
     with pipeline.started_services(pkg, gate.Policy.of(pkg.manifest, "main"), served, None, True) as started:
         assert started
     assert docker.commands[-1][0] == "down"
+
+
+# --- into the sandbox (R12): the ports the containers publish, and only those ---------------------------------------
+
+def _policy(served: Path) -> tuple[Package, gate.Policy]:
+    pkg = Package.load(served)
+    return pkg, gate.Policy.of(pkg.manifest, "main")
+
+
+def test_r12_the_checks_are_told_which_ports_to_open_in_the_sandbox_while_the_containers_run(served, docker, monkeypatch):
+    monkeypatch.setattr(pipeline, "relay_works", lambda: True)
+    if not hasattr(__import__("socket"), "AF_UNIX"):
+        pytest.skip("no Unix sockets here")
+    pkg, policy = _policy(served)
+    with pipeline.started_services(pkg, policy, served, None, True):
+        told = dict(policy.run.values)
+        routes = pipeline.relay.parse(told["ITS_SANDBOX_FORWARD"])
+        assert [port for port, _ in routes] == [32768] and Path(routes[0][1]).exists()
+        assert list(told) == ["DB_HOST", "DB_PORT", "ITS_SANDBOX_FORWARD"]
+    assert not Path(routes[0][1]).exists() and not Path(routes[0][1]).parent.exists()  # gone with the containers
+    assert policy.run.values == ()
+
+
+def test_r12_two_services_on_two_ports_are_both_carried_in_once_each(served, docker, monkeypatch):
+    monkeypatch.setattr(pipeline, "relay_works", lambda: True)
+    if not hasattr(__import__("socket"), "AF_UNIX"):
+        pytest.skip("no Unix sockets here")
+    pkg, policy = _policy(served)
+    policy.services = services.Services("compose.yaml", ("db", "browser"))
+    with pipeline.started_services(pkg, policy, served, None, True):
+        routes = pipeline.relay.parse(dict(policy.run.values)["ITS_SANDBOX_FORWARD"])
+        assert [port for port, _ in routes] == [32768, 32769]
+
+
+def test_r12_where_the_sandbox_cant_run_no_port_is_carried_anywhere(served, docker, monkeypatch):
+    monkeypatch.setattr(pipeline, "relay_works", lambda: False)
+    monkeypatch.setattr(pipeline.relay, "Bridge", lambda ports: pytest.fail("no relay where there is no sandbox"))
+    pkg, policy = _policy(served)
+    with pipeline.started_services(pkg, policy, served, None, True):
+        assert policy.run.values == (("DB_HOST", "127.0.0.1"), ("DB_PORT", "32768"))
+
+
+def test_r12_the_relay_runs_where_the_sandbox_does(monkeypatch):
+    monkeypatch.setattr(pipeline.sys, "platform", "linux")
+    assert pipeline.relay_works() is True
+    for elsewhere in ("darwin", "win32"):
+        monkeypatch.setattr(pipeline.sys, "platform", elsewhere)
+        assert pipeline.relay_works() is False
+
+
+def test_r12_the_relay_is_closed_when_the_checks_break(served, docker, monkeypatch):
+    closed: list[bool] = []
+    real = pipeline.relay.Bridge
+
+    class Watched(real):
+        def close(self) -> None:
+            closed.append(True)
+            super().close()
+    monkeypatch.setattr(pipeline, "relay_works", lambda: True)
+    monkeypatch.setattr(pipeline.relay, "Bridge", Watched)
+    if not hasattr(__import__("socket"), "AF_UNIX"):
+        pytest.skip("no Unix sockets here")
+    pkg, policy = _policy(served)
+    with pytest.raises(RuntimeError), pipeline.started_services(pkg, policy, served, None, True):
+        raise RuntimeError("broke")
+    assert closed == [True] and docker.commands[-1][0] == "down"
