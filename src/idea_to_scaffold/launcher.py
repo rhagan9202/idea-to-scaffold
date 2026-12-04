@@ -225,7 +225,9 @@ def main(environ: Mapping[str, str] | None = None, say: Say = _say) -> int:
         signal.signal(signal.SIGTERM, _ended)
     procs: list[subprocess.Popen[bytes]] = []
     logs: list[tuple[str, Path]] = []
-    with tempfile.TemporaryDirectory(prefix="its-app-") as folder:
+    # On Windows a program that is still ending can hold its log open: a folder that can't be removed just yet is
+    # left behind, and the tests' exit code is still what the launcher ends with.
+    with tempfile.TemporaryDirectory(prefix="its-app-", ignore_cleanup_errors=True) as folder:
         try:
             for program in asked["programs"]:
                 name = program["name"]

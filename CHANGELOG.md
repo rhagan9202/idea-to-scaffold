@@ -112,6 +112,8 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   lead, and `its gate` in CI shows the counts and no more. A run that exits 0 over failed tests, or writes no
   report, is refused as with the other runners. A test file that can't be loaded fails the run with no test
   counted: Playwright runs none of them.
+- On Windows the app's launcher no longer ends with an error of its own when a program that is still ending holds
+  its log open: the folder is left behind and the tests' exit code stands.
 - The gate starts the app for the held-out tests: `gate.app` names its programs (the API and the web app), each
   with the command that starts it, the folder it runs in and the address that answers once it is ready
   (`web: {command: "pnpm exec vite --port 5173 --strictPort", folder: apps/web, ready: "http://127.0.0.1:5173/"}`).
