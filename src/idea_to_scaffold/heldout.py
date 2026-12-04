@@ -102,7 +102,7 @@ def _hidden(check: dict, folder: str, acceptance: str | None) -> str:
         held = held_out_tests(failed, (folder, acceptance or folder))
         others = [t for t in failed if t not in held]
         what = f"{len(held)} held-out test(s)"
-    elif isinstance(results, dict) and results.get("report"):
+    elif isinstance(results, dict) and results.get("report") and results.get("tests"):
         what = f"{results.get('failed', 0) + results.get('errors', 0)} of {results.get('tests', 0)} held-out test(s)"
     else:
         what = "the held-out tests"

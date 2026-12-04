@@ -71,7 +71,7 @@ def test_r5_a_script_that_runs_another_runner_or_isnt_there_doesnt_count(tmp_pat
 
 
 def test_r5_each_runner_is_picked_for_its_own_commands_only():
-    assert RUNNERS == (PYTEST, NODE_TEST, VITEST)
+    assert RUNNERS[:3] == (PYTEST, NODE_TEST, VITEST)
     assert runner_for("uv run pytest", NOWHERE) is PYTEST and runner_for("node --test", NOWHERE) is NODE_TEST
     assert runner_for("pnpm lint", NOWHERE) is None
     assert (VITEST.name, VITEST.label) == ("vitest", "Vitest") and "killed" in VITEST.early_exit

@@ -48,6 +48,9 @@ SCRIPT_RE = re.compile(r"(?:^|[\s;&|(])(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run(?:-s
 # `node node_modules/vitest/vitest.mjs run`.
 VITEST_RE = re.compile(r"(?:^|[\s/\\;&|(\"'])vitest(?:\.cmd|\.exe|\.mjs)?(?=$|[\s;&|)\"'])")
 # How node's JUnit report names a test file that ran as one test, because it ended before its own tests ran.
+# `playwright test`, however it is started (pnpm exec, npx, node_modules/.bin, its cli.js); not `playwright install`
+PLAYWRIGHT_RE = re.compile(r"(?:^|[\s/\\;&|(\"'])playwright(?:\.cmd|\.exe)?[\"']?\s+test(?=$|[\s;&|)\"'])"
+                           r"|[/\\](?:@playwright[/\\]test|playwright)[/\\]cli\.js[\"']?\s+test(?=$|[\s;&|)\"'])")
 NODE_FILE_RE = re.compile(r"\.(?:[cm]?js|[cm]?ts|jsx|tsx)$")
 
 
@@ -168,6 +171,36 @@ class Vitest(Runner):
                 yield (f"{file} > {name}" if file else name), file, case
 
 
+PLAYWRIGHT_PRELOAD = """// Written by its for one check: makes Playwright write a JUnit report beside its usual output.
+const main = (process.argv[1] || "").replace(/\\\\/g, "/");
+if (/\\/(?:@playwright\\/test|playwright)\\/cli\\.js$/.test(main) && process.argv[2] === "test") {
+  process.argv.push("--reporter=list,junit");
+}
+"""
+
+
+class Playwright(Runner):
+    """Playwright's test runner (`playwright test`): the end-to-end tests. Its JUnit report names each test by its
+    file, relative to the folder the tests are in, and its title."""
+
+    def runs(self, command: str, cwd: Path) -> bool:
+        return bool(PLAYWRIGHT_RE.search(command) or PLAYWRIGHT_RE.search(script_for(command, cwd)))
+
+    def prepare(self, env: dict[str, str], report: Path, ignore: list[str]) -> None:
+        # Playwright has no option that leaves a folder out: `ignore` is for a test command that would collect the
+        # held-out folder, and the end-to-end tests are told where theirs are (ITS_HELD_OUT)
+        preload = report.with_name("its-playwright.mjs")
+        preload.write_text(PLAYWRIGHT_PRELOAD, encoding="utf-8", newline="\n")
+        env["NODE_OPTIONS"] = f"--import {preload.as_uri()}"
+        env["PLAYWRIGHT_JUNIT_OUTPUT_FILE"] = str(report)
+
+    def cases(self, root: ET.Element) -> Iterator[tuple[str, str, ET.Element]]:
+        for case in root.iter("testcase"):
+            file = (case.get("classname") or "").replace("\\", "/")
+            name = case.get("name", "")
+            yield (f"{file} > {name}" if file else name), file, case
+
+
 def _as_error(case: ET.Element) -> ET.Element:
     """`case` with its failure marked as an error: the test file didn't load, so no test of it failed."""
     out = ET.Element(case.tag, case.attrib)
@@ -180,7 +213,8 @@ def _as_error(case: ET.Element) -> ET.Element:
 PYTEST = Pytest("pytest", "pytest", "os._exit in the code under test")
 NODE_TEST = NodeTest("node-test", "node --test", "process.exit in the code under test")
 VITEST = Vitest("vitest", "Vitest", "the Vitest process being killed by the code under test")
-RUNNERS = (PYTEST, NODE_TEST, VITEST)
+PLAYWRIGHT = Playwright("playwright", "Playwright", "the Playwright process being killed by the code under test")
+RUNNERS = (PYTEST, NODE_TEST, VITEST, PLAYWRIGHT)
 
 
 def runner_for(command: str, cwd: Path) -> Runner | None:

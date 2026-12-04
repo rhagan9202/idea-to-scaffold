@@ -105,8 +105,13 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   the runner in `e2e/` (Playwright pinned to the browser image's version, with a lockfile), and `its new --stack
   fullstack` sets `commands.setup` to install it and `commands.acceptance` to run it. The gate copies the tests
   from the held-out store to a folder outside the checked tree (`gate.acceptance_run: black-box`) and names it in
-  `ITS_HELD_OUT`, which the runner's config reads. Until the gate reads Playwright's report, the check passes or
-  fails on the runner's exit code.
+  `ITS_HELD_OUT`, which the runner's config reads.
+- The gate reads Playwright's results. A check that runs `playwright test` is asked for a JUnit report beside its
+  usual output (as pytest, `node --test` and Vitest are), so a failing end-to-end run names each failing test and
+  the item whose held-out test it is (`tests/acceptance/T-1.1/streak.spec.ts > the page says it works`) to the
+  lead, and `its gate` in CI shows the counts and no more. A run that exits 0 over failed tests, or writes no
+  report, is refused as with the other runners. A test file that can't be loaded fails the run with no test
+  counted: Playwright runs none of them.
 - The gate starts the app for the held-out tests: `gate.app` names its programs (the API and the web app), each
   with the command that starts it, the folder it runs in and the address that answers once it is ready
   (`web: {command: "pnpm exec vite --port 5173 --strictPort", folder: apps/web, ready: "http://127.0.0.1:5173/"}`).
