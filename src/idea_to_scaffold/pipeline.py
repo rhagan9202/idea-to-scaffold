@@ -34,6 +34,7 @@ from pathlib import Path
 
 from . import claims as cl
 from . import gate, gitx, heldout, judge, mutation, relay, services, tamper
+from .apps import Program
 from .backlog import BacklogItem
 from .checks import RESULT_KINDS, Check, checks_for, result_findings
 from .components import ComponentCheck, Selection, component_checks, selection_for, suites
@@ -237,7 +238,8 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
         runner.lock()
         try:
             checks.append(runner.run(check, policy.run, ignore=list(ignore), black_box=black_box,
-                                     oracle=oracle_entry(policy) if black_box is not None else None))
+                                     oracle=oracle_entry(policy) if black_box is not None else None,
+                                     app=app_for(policy, check)))
         finally:
             runner.unlock()
         if black_box is not None:
@@ -293,6 +295,11 @@ def _tests_of(policy: gate.Policy) -> Callable[[str], Check | None]:
         found, _ = suites([path], policy.components, policy.commands.get("test") or "")
         return Check(found[0].label, found[0].command, found[0].folder) if found else None
     return pick
+
+
+def app_for(policy: gate.Policy, check: Check) -> tuple[Program, ...]:
+    """The programs to have running for `check` (`gate.app`): the held-out check's, and no other's."""
+    return policy.app if check.name == "acceptance" else ()
 
 
 def oracle_entry(policy: gate.Policy) -> str | None:

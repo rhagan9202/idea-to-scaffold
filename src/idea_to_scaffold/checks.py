@@ -37,12 +37,15 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import launcher
+from .apps import Program
 from .backlog import BacklogItem
 from .components import ComponentCheck
 from .package import Package
@@ -238,7 +241,8 @@ ORACLE_FILES = {"its_oracle.py": ORACLE_PY, "its-oracle.mjs": ORACLE_JS}
 
 def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, ignore: list[str] = (),
               black_box: Path | None = None, oracle: str | None = None, sandbox: Sandbox | None = None,
-              hide: list[Path] | tuple[Path, ...] = (), network: bool | None = None) -> dict:
+              hide: list[Path] | tuple[Path, ...] = (), network: bool | None = None,
+              app: Sequence[Program] = ()) -> dict:
     """Run one check in `cwd`, with the allow-listed environment and the time limit from `settings`. When the
     command runs a test runner `its` knows (`stacks.py`), the result also carries `results`, the summary of the
     JUnit report it wrote (`{"report": False}` when it wrote none), and the runner skips the `ignore` paths (held-out
@@ -260,7 +264,12 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
 
     `sandbox` (`sandbox.py`) runs the command in a sandbox, hiding its folders and the `hide` ones (`network` overrides
     the sandbox's network setting: setup has it); the result says how it ran (`sandbox`: on or unavailable). In an
-    oracle run the program the tests start also loses the black-box folder and the report folder."""
+    oracle run the program the tests start also loses the black-box folder and the report folder.
+
+    `app` (`gate.app`, for the held-out check) is the programs to have running while the command runs: the command
+    is then run by `launcher.py`, which starts each in its folder under `cwd`, waits until it answers, and stops them
+    all afterwards. Sandboxed, the programs also lose the black-box folder and the report folder. The result names
+    them (`app`), and says so when one never got ready (`app_not_ready`), which fails the check."""
     settings = settings or Settings()
     refused = sandbox.refusal() if sandbox is not None else None
     if refused:
@@ -303,6 +312,11 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
     wrap = sandbox.wrap(list(hide), network=network) if sandbox is not None else None
     if wrap is not None and oracle is not None and black_box is not None:
         env["ITS_ORACLE_WRAP"] = json.dumps(prefix([black_box, *([folder] if folder else [])], nested=True))
+    started = None
+    if app:
+        started = Path(tempfile.mkdtemp(prefix="its-app-"))
+        command = launched(command, app, cwd, env, started,
+                           [p for p in (black_box, folder) if p is not None] if wrap is not None else [])
     try:
         code, output, timed_out = run_command(command, where_run, env, settings.timeout, reap=oracle is not None,
                                               wrap=wrap)
@@ -313,6 +327,10 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
             "passed": code == 0 and not timed_out,
             "output": output if code or timed_out else "",
         }
+        if app:
+            result["app"] = [program.name for program in app]
+            if code == launcher.NOT_READY and not timed_out:
+                result["app_not_ready"] = True
         if sandbox is not None:
             result["sandbox"] = sandbox.state
         if timed_out:
@@ -325,8 +343,25 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
             result["results"] = read_report(runner.report_path(check.command, where_run, report), runner, where_run)
         return result
     finally:
-        if folder is not None:
-            shutil.rmtree(folder, ignore_errors=True)
+        for made in (folder, started):
+            if made is not None:
+                shutil.rmtree(made, ignore_errors=True)
+
+
+def launched(command: str, app: Sequence[Program], cwd: Path, env: dict[str, str], folder: Path,
+             hide: Sequence[Path]) -> str:
+    """The command that runs `command` with the `app` programs running (`launcher.py`, written into `folder` and
+    told what to do in `env`): each program in its folder under `cwd`, and, with `hide`, in a nested sandbox that
+    hides those folders from it."""
+    script = folder / "launcher.py"
+    script.write_text(Path(launcher.__file__).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    programs = [{"name": program.name, "command": program.command,
+                 "cwd": str(cwd / program.folder if program.folder else cwd), "ready": program.ready,
+                 "wait": program.wait} for program in app]
+    env[launcher.VARIABLE] = json.dumps({"programs": programs, "command": command,
+                                         "wrap": prefix(list(hide), nested=True) if hide else None})
+    argv = [sys.executable, "-I", str(script)]
+    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
 
 def run_command(command: str, cwd: Path, env: dict[str, str], timeout: float, *,

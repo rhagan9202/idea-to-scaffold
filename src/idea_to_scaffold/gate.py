@@ -46,6 +46,7 @@ import yaml
 
 from . import claims as cl
 from . import deps, gitx, heldout, tamper
+from .apps import Program, parse_app
 from .backlog import BACKLOG, BRANCH_FIELDS, BacklogItem, check_proposal, parse_backlog
 from .checks import Settings
 from .components import Component, parse_components
@@ -155,6 +156,7 @@ class Policy:
     sandbox_network: bool = False  # gate.sandbox_network: true lets sandboxed checks reach the network
     components: list[Component] = field(default_factory=list)  # package.yaml's well-formed components
     services: Services | None = None  # gate.services: the containers a gate run starts (services.py)
+    app: tuple[Program, ...] = ()  # gate.app: the programs running while the held-out tests run (apps.py)
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -189,7 +191,8 @@ class Policy:
                    sandbox_network=gate.get("sandbox_network") is True,
                    components=parse_components(manifest.get("components") if isinstance(manifest, dict)
                                                else None).items,
-                   services=parse_services(gate.get("services"))[0])
+                   services=parse_services(gate.get("services"))[0],
+                   app=parse_app(gate.get("app"))[0])
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")

@@ -76,7 +76,23 @@ def redacted(check: dict, folder: str, acceptance: str | None = None) -> dict:
     output, which hold the expected values. `its gate` prints this in CI, whose log the agent that pushed the branch
     can read (and an agent fixing a pull request until CI is green does read it). A test command that ran held-out
     tests too keeps the names of its other failing tests. `acceptance` is the folder package-relative, as a test
-    report names it."""
+    report names it. A check whose app never got ready (`gate.app`) says that, and no more: the launcher's exit code
+    is all that tells it from a failing test, and a test process can end with the same code."""
+    results = check.get("results")
+    if check.get("app_not_ready"):
+        output = (f"[its] the app ({', '.join(check.get('app') or [])}) never got ready, so no held-out test ran. "
+                  "What it printed is hidden with the tests' output: start it with the commands in gate.app to see "
+                  "why. The lead sees it with its gate --show-held-out.")
+    else:
+        output = _hidden(check, folder, acceptance)
+    out = {**check, "held_out_hidden": True, "output": output}
+    if isinstance(results, dict):
+        out["results"] = {k: results[k] for k in COUNTS if k in results}
+    return out
+
+
+def _hidden(check: dict, folder: str, acceptance: str | None) -> str:
+    """What stands in for the output of a failed held-out check: how many tests failed, and whose."""
     results = check.get("results")
     items = failing_items(check, folder)
     whose = f" of {', '.join(items)}" if items else ""
@@ -90,13 +106,9 @@ def redacted(check: dict, folder: str, acceptance: str | None = None) -> dict:
         what = f"{results.get('failed', 0) + results.get('errors', 0)} of {results.get('tests', 0)} held-out test(s)"
     else:
         what = "the held-out tests"
-    out = {**check, "held_out_hidden": True,
-           "output": f"[its] {what}{whose} failed. Their names and output are hidden, because they hold the expected "
-                     "values: re-read the item's requirements. The lead sees them with its gate --show-held-out."
-                     + (f" Other failing tests: {', '.join(others)}." if others else "")}
-    if isinstance(results, dict):
-        out["results"] = {k: results[k] for k in COUNTS if k in results}
-    return out
+    return (f"[its] {what}{whose} failed. Their names and output are hidden, because they hold the expected "
+            "values: re-read the item's requirements. The lead sees them with its gate --show-held-out."
+            + (f" Other failing tests: {', '.join(others)}." if others else ""))
 
 
 def shows_held_out(check: dict, *folders: str) -> bool:
