@@ -371,11 +371,13 @@ def test_r9_a_programs_output_is_shown_under_its_name(tmp_path):
 
 # --- the whole run -------------------------------------------------------------------------------------------------
 
-SERVER = ("import http.server, os, sys\n"
+# A plain TCP server: http.server's own looks up this machine's name as it binds, which is slow on macOS.
+SERVER = ("import http.server, os, socketserver, sys\n"
           "class H(http.server.SimpleHTTPRequestHandler):\n"
           "    def log_message(self, *a): pass\n"
           "print('serving', flush=True)\n"
-          "http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n")
+          "socketserver.ThreadingTCPServer.allow_reuse_address = True\n"
+          "socketserver.ThreadingTCPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n")
 FETCH = ("import sys, urllib.request as u; "
          "print(u.build_opener(u.ProxyHandler({})).open(sys.argv[1], timeout=10).read().decode())")
 

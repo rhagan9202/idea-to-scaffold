@@ -20,7 +20,7 @@ SANDBOXED = pytest.mark.skipif(not sandbox.available(), reason="no user namespac
 
 # A program of the app: it answers /health, says where it runs (/where), what it was given (/env) and what it can
 # see of a folder (/sees?<path>), and writes down that it started.
-SERVE = '''import http.server, json, os, pathlib, sys
+SERVE = '''import http.server, json, os, pathlib, socketserver, sys
 port, name = int(sys.argv[1]), sys.argv[2]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -39,7 +39,8 @@ class H(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "started.log"), "a") as f: f.write(name + "\\n")
 print(name, "is serving", flush=True)
-http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer(("127.0.0.1", port), H).serve_forever()
 '''
 # The check's command: fetch each address, write the answers down, and end with the code asked for.
 ASK = '''import json, sys, urllib.request as u

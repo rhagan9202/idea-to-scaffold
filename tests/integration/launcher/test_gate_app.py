@@ -102,7 +102,7 @@ def test_r9_validate_says_nothing_about_an_app_when_none_is_asked_for(plan, caps
 # --- a gate run ----------------------------------------------------------------------------------------------------
 
 # The app, as the item's code: it serves one page. And the app as a broken branch leaves it.
-APP = ("import http.server, sys\n"
+APP = ("import http.server, socketserver, sys\n"
        "class H(http.server.BaseHTTPRequestHandler):\n"
        "    def log_message(self, *a): pass\n"
        "    def do_GET(self):\n"
@@ -111,7 +111,8 @@ APP = ("import http.server, sys\n"
        "        self.wfile.write(body)\n"
        "def add(a, b): return a + b\n"
        "if __name__ == '__main__':\n"
-       "    http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n")
+       "    socketserver.ThreadingTCPServer.allow_reuse_address = True\n"
+       "    socketserver.ThreadingTCPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n")
 BROKEN = "import sys\nif __name__ == '__main__':\n    print('cannot import the routes'); sys.exit(3)\n"
 HELD_OUT = ("import urllib.request as u\n\ndef test_the_page_greets():\n"
             "    page = u.build_opener(u.ProxyHandler({{}})).open('http://127.0.0.1:{port}/', timeout=10).read()\n"
