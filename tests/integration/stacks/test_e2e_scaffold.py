@@ -67,8 +67,8 @@ def test_r8_a_scaffold_of_one_stack_has_no_runner_and_keeps_its_oracle(plan, tmp
 
 SEES = ("import os, sys; from pathlib import Path; "
         "box = Path(os.environ['ITS_HELD_OUT']); "
-        "sys.exit(0 if (box / 'T-1.1/a.spec.ts').is_file() and str(box) == sys.argv[-1] "
-        "and Path(os.environ['ITS_TREE']) == Path.cwd() else 3)")
+        "sys.exit(0 if (box / 'T-1.1/a.spec.ts').is_file() and box == Path(sys.argv[-1]) "
+        "and Path(os.environ['ITS_TREE']).resolve() == Path.cwd().resolve() else 3)")
 
 
 def _python(code: str) -> str:
