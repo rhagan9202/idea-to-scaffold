@@ -126,7 +126,14 @@ def test_r10_with_an_app_the_report_is_asked_for_and_read_all_the_same(stand_in)
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
-    serve = f'"{sys.executable}" -m http.server {port} --bind 127.0.0.1'
+    # not `python -m http.server`: its server looks the machine's name up as it binds, which can take a macOS
+    # runner longer than the app is waited for
+    (stand_in / "serve.py").write_text(
+        "import http.server, socketserver, sys\n"
+        "socketserver.ThreadingTCPServer.allow_reuse_address = True\n"
+        "socketserver.ThreadingTCPServer(('127.0.0.1', int(sys.argv[1])), "
+        "http.server.SimpleHTTPRequestHandler).serve_forever()\n")
+    serve = f'"{sys.executable}" serve.py {port}'
     result = run_check(Check("acceptance", RUN), stand_in, app=[Program("web", serve, f"http://127.0.0.1:{port}/", "", 30)])
     assert result["passed"] and result["app"] == ["web"], result
     assert result["results"]["runner"] == "playwright" and result["results"]["tests"] == 1
