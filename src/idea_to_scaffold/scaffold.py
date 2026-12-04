@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from string import Template
@@ -55,7 +56,8 @@ SERVICES_BLOCK = (
     "  # The containers the gate starts before its checks and removes after (compose.yaml): every run gets a database\n"
     "  # of its own, empty, and a check reaches it at DB_HOST and DB_PORT. Docker has to be running for done, land and\n"
     "  # gate. Once the api has migrations, name the command that runs them: it runs first, on the empty database.\n"
-    "  services:\n    compose: compose.yaml\n    start: [db]\n"
+    "  # The browser is the one the end-to-end tests drive (BROWSER_HOST and BROWSER_PORT; e2e/playwright.config.ts).\n"
+    "  services:\n    compose: compose.yaml\n    start: [db, browser]\n"
     "    # migrate: {command: \"uv run alembic upgrade head\", folder: apps/api}\n"
 )
 
@@ -64,6 +66,29 @@ E2E_BLOCK = (
     "  # folder outside the tree and run from there (ITS_HELD_OUT names it), so nothing a branch adds sits beside them.\n"
     "  acceptance_run: black-box\n"
 )
+
+WEB_PORT = 5173  # where the scaffolded web app answers for the end-to-end tests; e2e/playwright.config.ts names it too
+APP_NOTE = (
+    "  # The app the gate starts for the held-out tests, and stops afterwards (gate.app): each program in its folder,\n"
+    "  # in the check's sandbox, waited for at `ready`. The browser's container loads its pages through the tests\n"
+    "  # (e2e/playwright.config.ts), so the app needs no port open to anything else. Add the api once it serves HTTP.\n"
+)
+API_LINE = '{command: "uv run python -m app", folder: %s, ready: "http://127.0.0.1:8000/health"}'
+
+
+def app_block(components: Sequence[Component]) -> str:
+    """`gate.app` for a scaffold with components: the first React component, served by Vite at WEB_PORT, with the
+    line for a Python component's API as a comment (its skeleton serves nothing yet). All of it is a comment when no
+    component is a React app."""
+    web = next((c for c in components if c.framework == "react"), None)
+    api = next((c for c in components if c.language == "python"), None)
+    api_line = f"    # api: {API_LINE % (api.path if api else 'apps/api')}\n"
+    if web is None:
+        return APP_NOTE + "  # app:\n" + api_line
+    return (APP_NOTE + "  app:\n" + api_line
+            + f'    web: {{command: "pnpm exec vite --host 127.0.0.1 --port {WEB_PORT} --strictPort", folder: {web.path}, '
+              f'ready: "http://127.0.0.1:{WEB_PORT}/"}}\n')
+
 
 ORACLE_BLOCK = (
     "  # The held-out tests run as an oracle: from a folder outside the tree, in an environment of their own, driving\n"
@@ -489,7 +514,7 @@ def scaffold(
         manifest = root / "docs/planning/package.yaml"
         text = manifest.read_text(encoding="utf-8")
         if pkg.components.items:  # the scaffold wrote them a compose.yaml (`_render_components`)
-            block += E2E_BLOCK + SERVICES_BLOCK
+            block += E2E_BLOCK + SERVICES_BLOCK + app_block(pkg.components.items)
         # A repository of components has no one program for an oracle's held-out tests to drive.
         oracle = {} if pkg.components.items else oracle_commands(pkg.get("stack.language"), pkg.slug.replace("-", "_"))
         if oracle:

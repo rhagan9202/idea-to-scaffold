@@ -115,6 +115,15 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   that ends or never answers fails the check before any test runs (`app_not_ready`), with the end of what it
   printed; in CI that output is hidden with the tests' own. Sandboxed, the programs can't read the held-out
   tests. `its validate` fails on an app that isn't well formed.
+- A new scaffold of a repository with components runs its end-to-end tests against the running web app. Its
+  `gate.app` starts the React component with Vite on `127.0.0.1:5173` (the API's line is there as a comment, for
+  when it serves HTTP), `gate.services` starts the `browser` container beside `db`, and `e2e/playwright.config.ts`
+  opens pages at that address (`baseURL`). The browser is in a container and the app is not: its requests to this
+  machine come back through the tests' own connection (`exposeNetwork`), so the app, in the check's sandbox,
+  needs no port open to the container. The component a program of the app runs in is set up before the held-out
+  tests even when the change didn't touch it.
+- A program the gate stops is given two seconds to finish after it is asked, whatever became of its shell: a dev
+  server removes its lock and closes its port before the next run starts.
 - A new scaffold of a repository with components sets `gate.services` to start the `db` of the `compose.yaml` it
   writes, so its gate runs every check beside a database of its own from the first item on, and needs Docker
   running. A commented `migrate` line shows where the migration command goes once the api has one.

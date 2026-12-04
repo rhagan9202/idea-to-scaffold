@@ -331,7 +331,67 @@ def test_r9_a_program_that_ends_when_asked_isnt_waited_for(tmp_path):
              for n in range(3)]
     start = time.monotonic()
     launcher.stop(procs)
-    assert [p.returncode for p in procs] == [-signal.SIGTERM] * 3 and time.monotonic() - start < 3
+    assert [p.returncode for p in procs] == [-signal.SIGTERM] * 3 and time.monotonic() - start < launcher.GRACE - 0.5
+
+
+@POSIX
+def test_r9_a_program_asked_to_stop_has_its_grace_to_clean_up_though_its_shell_is_gone_at_once(tmp_path):
+    # a dev server under a shell: the shell ends on TERM, the server takes a moment to remove its lock
+    ready, lock = tmp_path / "ready", tmp_path / "lock"
+    code = ("import pathlib, signal, sys, time\n"
+            "def end(*a):\n    time.sleep(0.5); pathlib.Path(sys.argv[2]).unlink(); sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, end)\n"
+            "pathlib.Path(sys.argv[2]).write_text('x'); pathlib.Path(sys.argv[1]).write_text('x')\n"
+            "time.sleep(60)\n")
+    (tmp_path / "server.py").write_text(code)
+    command = f"{subprocess.list2cmdline([sys.executable, 'server.py', str(ready), str(lock)])} & wait"
+    proc = launcher.start(_program(command=command, cwd=str(tmp_path)), os.environ, None, tmp_path / "0.log")
+    end = time.monotonic() + 10
+    while not ready.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert lock.exists()
+    start = time.monotonic()
+    launcher.stop([proc])
+    assert not lock.exists()                       # it was left to finish
+    assert 0.4 < time.monotonic() - start < launcher.GRACE + 1.5
+    assert proc.returncode is not None
+
+
+@POSIX
+def test_r9_stopping_keeps_each_programs_exit_code(tmp_path):
+    code = ("import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, lambda *a: sys.exit(7)); "
+            "pathlib.Path(sys.argv[1]).write_text('x'); time.sleep(60)")
+    procs = [launcher.start(_program(command=f"exec {_py(code)} ready{n}", cwd=str(tmp_path)), os.environ, None,
+                            tmp_path / f"{n}.log") for n in range(2)]
+    end = time.monotonic() + 20
+    while not all((tmp_path / f"ready{n}").exists() for n in range(2)) and time.monotonic() < end:
+        time.sleep(0.05)
+    launcher.stop(procs)
+    assert [p.returncode for p in procs] == [7, 7]
+
+
+@POSIX
+def test_r9_a_running_program_is_still_there_and_an_ended_one_is_collected_with_its_code(tmp_path):
+    procs = [launcher.start(_program(command="exec sleep 60", cwd=str(tmp_path)), os.environ, None, tmp_path / f"{n}.log")
+             for n in range(2)]
+    assert launcher._left(procs) is True and [p.returncode for p in procs] == [None, None]
+    os.killpg(procs[0].pid, signal.SIGKILL)
+    end = time.monotonic() + 10
+    while procs[0].returncode is None and time.monotonic() < end:
+        assert launcher._left(procs) is True  # the other one is
+        time.sleep(0.02)
+    assert [p.returncode for p in procs] == [-signal.SIGKILL, None]
+    os.killpg(procs[1].pid, signal.SIGTERM)
+    end = time.monotonic() + 10
+    while launcher._left(procs) is not False and time.monotonic() < end:
+        time.sleep(0.02)
+    # nothing is left once both are collected: an ended process that nobody collected would still count
+    assert launcher._left(procs) is False and launcher._left([]) is False
+    assert [p.returncode for p in procs] == [-signal.SIGKILL, -signal.SIGTERM]
+
+
+def test_r9_how_often_the_launcher_looks_for_stopped_programs():
+    assert launcher.STOP_POLL == 0.05 and launcher.STOP_POLL < launcher.GRACE
 
 
 @POSIX

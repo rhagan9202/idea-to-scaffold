@@ -68,12 +68,13 @@ def _gate_section(root: Path) -> dict:
 
 def test_r12_a_fullstack_scaffolds_gate_starts_the_database_of_its_compose_file(plan, tmp_path):
     root = scaffold(_components(plan, WEB, API), tmp_path / "out", git=False).path
-    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db"]}
+    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db", "browser"]}
     asked = Policy.of(Package.load(root).manifest, "test").services
-    assert asked == Services("compose.yaml", ("db",), None)
+    assert asked == Services("compose.yaml", ("db", "browser"), None)
     compose = yaml.safe_load((root / asked.compose).read_text(encoding="utf-8"))
     assert set(asked.start) <= set(compose["services"])
     assert "profiles" not in compose["services"]["db"]  # plain `up` starts it
+    assert compose["services"]["browser"]["profiles"] == ["e2e"]  # the gate names it, so it starts all the same
 
 
 def test_r12_the_scaffolded_settings_are_valid_and_say_what_they_are_for(plan, tmp_path):
@@ -81,7 +82,8 @@ def test_r12_the_scaffolded_settings_are_valid_and_say_what_they_are_for(plan, t
     report = validate(Package.load(root))
     assert not report.errors, report.errors
     text = (root / "docs/planning/package.yaml").read_text(encoding="utf-8")
-    assert text.endswith(SERVICES_BLOCK) and text.count("\n  services:\n") == 1
+    assert SERVICES_BLOCK in text and text.count("\n  services:\n") == 1
+    assert "BROWSER_HOST and BROWSER_PORT" in SERVICES_BLOCK
     assert "DB_HOST and DB_PORT" in SERVICES_BLOCK and "Docker has to be running" in SERVICES_BLOCK
     assert '    # migrate: {command: "uv run alembic upgrade head", folder: apps/api}\n' in SERVICES_BLOCK
 
@@ -99,7 +101,7 @@ def test_r12_the_migrate_line_a_scaffold_suggests_is_one_the_gate_accepts(plan, 
 def test_r12_a_repository_of_python_components_gets_the_same_settings(plan, tmp_path):
     root = scaffold(_components(plan, API, names="api"), tmp_path / "out", git=False).path
     assert (root / "compose.yaml").is_file()
-    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db"]}
+    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db", "browser"]}
 
 
 def test_r12_a_scaffold_of_one_stack_starts_no_containers(plan, tmp_path):

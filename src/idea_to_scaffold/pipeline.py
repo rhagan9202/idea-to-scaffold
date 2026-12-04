@@ -141,6 +141,7 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
             plan = [migrate, *plan]
             owners = Selection([c for c in policy.components if c.path == migrate.folder], {}, None)
             setups = [*setups, *(extra for extra in component_checks(owners, "setup") if extra not in setups)]
+        setups = [*setups, *(extra for extra in app_setups(policy, plan) if extra not in setups)]
         outcome = _judge(pkg, ident, inspection, plan, runner, tree=tree, folder=folder, held=held,
                          acceptance=acceptance, done=done, ignore=ignore, keep_going=keep_going, red=red,
                          strength=strength, on_check=on_check, box=box, setups=setups)
@@ -295,6 +296,16 @@ def _tests_of(policy: gate.Policy) -> Callable[[str], Check | None]:
         found, _ = suites([path], policy.components, policy.commands.get("test") or "")
         return Check(found[0].label, found[0].command, found[0].folder) if found else None
     return pick
+
+
+def app_setups(policy: gate.Policy, plan: Sequence[Check]) -> list[ComponentCheck]:
+    """The setup of each component a program of the app runs in (`gate.app`), when `plan` runs the held-out tests:
+    the app has to start whatever the change touched, so its components are set up even when their checks don't
+    run."""
+    if not any(app_for(policy, check) for check in plan):
+        return []
+    folders = {program.folder for program in policy.app}
+    return component_checks(Selection([c for c in policy.components if c.path in folders], {}, None), "setup")
 
 
 def app_for(policy: gate.Policy, check: Check) -> tuple[Program, ...]:

@@ -54,8 +54,15 @@ def test_r8_the_config_keeps_what_a_failure_writes_out_of_the_tree():
 
 def test_r8_the_config_refuses_a_test_marked_only_and_drives_the_gates_browser_when_there_is_one():
     assert "  forbidOnly: true,\n" in CONFIG
-    assert ('use: BROWSER_HOST && BROWSER_PORT ? { connectOptions: { wsEndpoint: "ws://" + BROWSER_HOST + ":" + '
-            'BROWSER_PORT + "/" } } : {},') in CONFIG
+    assert ('    ...(BROWSER_HOST && BROWSER_PORT\n      ? { connectOptions: { wsEndpoint: "ws://" + BROWSER_HOST + ":" + '
+            'BROWSER_PORT + "/", exposeNetwork: "<loopback>" } }\n      : {}),\n') in CONFIG
+
+
+def test_r9_the_config_opens_pages_at_the_address_the_gate_starts_the_web_app_at():
+    from idea_to_scaffold.scaffold import WEB_PORT
+    assert f'    baseURL: "http://127.0.0.1:{WEB_PORT}",\n' in CONFIG
+    # the browser is in a container: its requests to this machine come back through the tests' connection
+    assert CONFIG.count('exposeNetwork: "<loopback>"') == 1
 
 
 def test_r8_the_config_has_nothing_the_scaffold_would_fill_in():
