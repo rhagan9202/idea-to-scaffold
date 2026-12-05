@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from idea_to_scaffold import scaffold
+from idea_to_scaffold import gate, pipeline, scaffold
 from idea_to_scaffold.cli import main
+from idea_to_scaffold.package import Package
 
 from ...test_landing import git_identity, remote, repo  # noqa: F401 - fixtures
 from ...test_loop import manifest, stored
@@ -83,6 +84,19 @@ def test_r19_a_migration_still_runs_on_the_database_its_done_starts(both, docker
     code, out = run_json(capsys, "done", "T-2.1", str(both))
     assert code == 0, out
     assert docker.commands[0] == UP_DB and out["checks"][0]["name"] == "migrate"
+
+
+def test_r19_a_caller_that_doesnt_say_gets_every_service(both, docker):  # noqa: F811
+    """`its land` starts them again to see whether a failing check fails on main too, and that check can be the
+    held-out one: unless a caller says no held-out test runs, the browser is started."""
+    pkg = Package.load(both)
+    policy = gate.Policy.of(pkg.manifest, "main")
+    with pipeline.started_services(pkg, policy, both, None, True) as started:
+        assert [port.service for port in started] == ["browser", "db"]
+    assert docker.commands[0] == UP_BOTH
+    with pipeline.started_services(pkg, policy, both, None, True, None, None, False) as started:
+        assert [port.service for port in started] == ["db"]
+    assert docker.commands[3] == UP_DB
 
 
 # --- with held-out tests -------------------------------------------------------------------------------------------

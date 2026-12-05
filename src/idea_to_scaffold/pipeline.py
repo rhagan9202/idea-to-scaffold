@@ -178,7 +178,7 @@ def relay_works() -> bool:
 @contextlib.contextmanager
 def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path | None, wanted: bool,
               inspection: gate.Inspection | None = None,
-              budget: Budget | None = None, *,
+              budget: Budget | None = None,
               acceptance: bool = True) -> Iterator[list[services.Port] | dict | None]:
     """Start the containers `gate.services` names for the length of the checks, and remove them afterwards whatever
     happens. Gives the ports they publish (the checks read them as `DB_HOST` and `DB_PORT`: `policy.run.values`),
