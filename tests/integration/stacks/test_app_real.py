@@ -38,6 +38,15 @@ def installed(fullstack_plan, tmp_path) -> Path:  # noqa: F811
 
 
 @pytest.fixture
+def port():
+    """The web app's port is this machine's when a check isn't sandboxed: one test at a time has it."""
+    import fcntl
+    with open(Path(tempfile.gettempdir()) / "its-test-port-5173.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield 5173
+
+
+@pytest.fixture
 def box():
     with tempfile.TemporaryDirectory(prefix="its-held-out-") as folder:
         yield Path(folder)
@@ -52,14 +61,14 @@ def _acceptance(root: Path, box: Path, expected: str, how: sandbox.Sandbox | Non
 
 
 @real_tools
-def test_r9_real_the_gate_starts_the_scaffolded_web_app_and_a_playwright_test_gets_its_page(installed, box):
+def test_r9_real_the_gate_starts_the_scaffolded_web_app_and_a_playwright_test_gets_its_page(installed, box, port):
     result = _acceptance(installed, box, '<div id="root">', None)
     assert result["passed"] and result["app"] == ["web"], result
     assert launcher.answer("http://127.0.0.1:5173/", timeout=2) is not None  # Vite was stopped
 
 
 @real_tools
-def test_r9_real_a_page_that_isnt_what_the_test_expects_fails_the_check_and_shows_what_vite_printed(installed, box):
+def test_r9_real_a_page_that_isnt_what_the_test_expects_fails_the_check_and_shows_what_vite_printed(installed, box, port):
     result = _acceptance(installed, box, "no such text", None)
     assert not result["passed"] and "app_not_ready" not in result, result
     assert "[its] app: what web printed:" in result["output"] and "5173" in result["output"]
@@ -73,7 +82,7 @@ def test_r9_real_sandboxed_vite_starts_without_the_network_and_the_test_reaches_
 
 
 @real_tools
-def test_r9_real_a_web_app_that_wasnt_installed_never_gets_ready(fullstack_plan, tmp_path, box):  # noqa: F811
+def test_r9_real_a_web_app_that_wasnt_installed_never_gets_ready(fullstack_plan, tmp_path, box, port):  # noqa: F811
     root = scaffold(fullstack_plan, tmp_path / "out", git=False).path
     assert run(root / "e2e", "pnpm", "install", "--ignore-workspace", "--frozen-lockfile").returncode == 0
     result = _acceptance(root, box, '<div id="root">', None)

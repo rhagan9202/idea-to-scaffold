@@ -350,3 +350,36 @@ def test_r9_real_a_page_without_what_the_held_out_test_looks_for_keeps_the_item_
     assert code == 7 and not out["landed"], out
     failed = next(c for c in out["skipped"][0]["checks"] if c["name"] == "acceptance")
     assert not failed["passed"] and failed["app"] == ["web"] and "app_not_ready" not in failed, failed
+
+
+# --- the report (R10) ------------------------------------------------------------------------------------------------
+
+@real_tools
+def test_r10_real_a_failing_end_to_end_test_is_named_to_the_lead_with_the_item_it_belongs_to(started, capsys):
+    root, wt, _ = started
+    _held_out(root, capsys, PAGE_SPEC.replace("HEADING", "Your streak"))
+    _work(wt, WORK)
+    assert run_json(capsys, "done", "T-1.1", str(wt))[0] == 0
+    git(wt, "commit", "-qam", "done [T-1.1]")
+    code, out = run_json(capsys, "land", "T-1.1", "--dir", str(root))
+    assert code == 7, out
+    skipped = out["skipped"][0]
+    assert skipped["held_out_failed"] == ["T-1.1"], skipped
+    failed = next(c for c in skipped["checks"] if c["name"] == "acceptance")
+    results = failed["results"]
+    assert (results["runner"], results["report"], results["tests"], results["passed"]) == ("playwright", True, 1, 0)
+    assert results["failed_tests"] == ["tests/acceptance/T-1.1/streak.spec.ts > the page says it works"]
+    assert "Your streak" in failed["output"]  # the lead sees what the test looked for
+
+
+@real_tools
+def test_r10_real_a_passing_end_to_end_run_is_counted(started, capsys):
+    root, wt, _ = started
+    _held_out(root, capsys, PAGE_SPEC.replace("HEADING", "It works"))
+    _work(wt, WORK)
+    assert run_json(capsys, "done", "T-1.1", str(wt))[0] == 0
+    git(wt, "commit", "-qam", "done [T-1.1]")
+    code, out = run_json(capsys, "land", "T-1.1", "--dir", str(root))
+    assert code == 0, out
+    results = next(c for c in out["landed"][0]["checks"] if c["name"] == "acceptance")["results"]
+    assert (results["runner"], results["tests"], results["passed"], results["failed"]) == ("playwright", 1, 1, 0)

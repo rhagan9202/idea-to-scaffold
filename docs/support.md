@@ -23,6 +23,7 @@ The only runtime dependency is PyYAML.
 | `node` (also `javascript`) | `node --test`; CI uses Node 22 | `node --test`'s JUnit reporter | Oracle (`node .`) |
 | `typescript` (also `ts`) | Vitest, run with pnpm; CI uses Node 22 | Vitest's JUnit reporter | In-tree |
 | `react` (`typescript` with `stack.framework: react`) | Vitest with jsdom and Testing Library, run with pnpm; no browser | Vitest's JUnit reporter | In-tree |
+| components (`its new --stack fullstack`: a React app and a Python API) | Each component's own, as above; end-to-end tests with Playwright in `e2e/` | Each runner's JUnit report, Playwright's included | Black-box, against the app the gate starts (`gate.app`) |
 | `generic` | Whatever `commands.test` runs | Exit codes only, so the report-based checks don't apply | In-tree |
 
 ## The sandbox, platform by platform

@@ -1,0 +1,85 @@
+<testsuites id="" name="" tests="6" failures="1" skipped="1" errors="2" time="0.01">
+<testsuite name="T-1.1/streak.spec.ts" timestamp="2026-12-04T19:40:37.808Z" hostname="" tests="5" failures="1" skipped="1" time="0.01" errors="2">
+<testcase name="passes" classname="T-1.1/streak.spec.ts" time="0.01">
+</testcase>
+<testcase name="fails &amp; &lt;odd&gt;" classname="T-1.1/streak.spec.ts" time="0.01">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../../../its-e2e-results/T-1.1-streak-fails-odd-/error-context.md]]
+]]>
+</system-out>
+<failure message="the streak" type="expect.toBe">
+<![CDATA[  T-1.1/streak.spec.ts:4:1 › fails & <odd> ─────────────────────────────────────────────────────────
+
+    Error: the streak
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 |
+      3 | test("passes", () => { expect(1).toBe(1); });
+    > 4 | test("fails & <odd>", () => { expect(1, "the streak").toBe(2); });
+        |                                                       ^
+      5 | test.skip("skipped", () => {});
+      6 | test.describe("group", () => { test("throws", () => { throw new Error("boom"); }); });
+      7 | test("too slow", async () => { test.setTimeout(300); await new Promise((r) => setTimeout(r, 5000)); });
+        at /tmp/its-held-out-x/T-1.1/streak.spec.ts:4:55
+
+    Error Context: ../its-e2e-results/T-1.1-streak-fails-odd-/error-context.md
+]]>
+</failure>
+</testcase>
+<testcase name="skipped" classname="T-1.1/streak.spec.ts">
+<properties>
+<property name="skip" value="">
+</property>
+</properties>
+<skipped>
+</skipped>
+</testcase>
+<testcase name="group › throws" classname="T-1.1/streak.spec.ts" time="0.01">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../../../its-e2e-results/T-1.1-streak-group-throws/error-context.md]]
+]]>
+</system-out>
+<error message="boom" type="Error">
+<![CDATA[  T-1.1/streak.spec.ts:6:32 › group › throws ───────────────────────────────────────────────────────
+
+    Error: boom
+
+      4 | test("fails & <odd>", () => { expect(1, "the streak").toBe(2); });
+      5 | test.skip("skipped", () => {});
+    > 6 | test.describe("group", () => { test("throws", () => { throw new Error("boom"); }); });
+        |                                                             ^
+      7 | test("too slow", async () => { test.setTimeout(300); await new Promise((r) => setTimeout(r, 5000)); });
+      8 |
+        at /tmp/its-held-out-x/T-1.1/streak.spec.ts:6:61
+
+    Error Context: ../its-e2e-results/T-1.1-streak-group-throws/error-context.md
+]]>
+</error>
+</testcase>
+<testcase name="too slow" classname="T-1.1/streak.spec.ts" time="0.01">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../../../its-e2e-results/T-1.1-streak-too-slow/error-context.md]]
+]]>
+</system-out>
+<error message="Test timeout of 300ms exceeded." type="Error">
+<![CDATA[  T-1.1/streak.spec.ts:7:1 › too slow ──────────────────────────────────────────────────────────────
+
+    Test timeout of 300ms exceeded.
+
+    Error Context: ../its-e2e-results/T-1.1-streak-too-slow/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="T-1.2/smoke.spec.ts" timestamp="2026-12-04T19:40:37.808Z" hostname="" tests="1" failures="0" skipped="0" time="0.01" errors="0">
+<testcase name="passes" classname="T-1.2/smoke.spec.ts" time="0.01">
+</testcase>
+</testsuite>
+</testsuites>

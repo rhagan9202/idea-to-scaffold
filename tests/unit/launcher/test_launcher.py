@@ -623,3 +623,28 @@ def test_r9_a_program_that_cant_be_started_leaves_nothing_held(site, monkeypatch
 
 def test_r9_a_program_started_without_being_asked_to_end_runs_the_tests(site, monkeypatch):
     assert _run([site], "exit 4", monkeypatch)[0] == 4 and launcher._starting == {"held": None}
+
+
+def test_r9_a_log_folder_that_cant_be_removed_doesnt_change_what_the_launcher_ends_with(site, monkeypatch):
+    """On Windows a program that is still ending holds its log open, and removing the folder fails."""
+    import shutil
+    import tempfile
+    made: list[str] = []
+    real = tempfile.TemporaryDirectory
+
+    class Held(real):  # type: ignore[type-arg]
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self.name)
+
+        @classmethod
+        def _rmtree(cls, name, ignore_errors=False, **more):  # what tempfile calls to remove the folder
+            if not ignore_errors:
+                raise PermissionError(32, "The process cannot access the file because it is being used", name)
+    monkeypatch.setattr(launcher.tempfile, "TemporaryDirectory", Held)
+    try:
+        assert _run([site], "exit 4", monkeypatch)[0] == 4
+    finally:
+        for folder in made:
+            shutil.rmtree(folder, ignore_errors=True)
+    assert len(made) == 1

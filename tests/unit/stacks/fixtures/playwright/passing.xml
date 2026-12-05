@@ -1,0 +1,6 @@
+<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="0" time="0.01">
+<testsuite name="T-1.2/smoke.spec.ts" timestamp="2026-12-04T19:40:37.808Z" hostname="" tests="1" failures="0" skipped="0" time="0.01" errors="0">
+<testcase name="passes" classname="T-1.2/smoke.spec.ts" time="0.01">
+</testcase>
+</testsuite>
+</testsuites>
