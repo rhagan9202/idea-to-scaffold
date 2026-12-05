@@ -36,7 +36,9 @@ from . import claims as cl
 from . import gate, gitx, heldout, judge, mutation, relay, services, tamper
 from .apps import Program
 from .backlog import BacklogItem
-from .checks import RESULT_KINDS, Check, checks_for, result_findings
+from .budget import CHECK as CHECK_TIME_LIMIT
+from .budget import Budget
+from .checks import RESULT_KINDS, Check, Settings, checks_for, result_findings
 from .components import ComponentCheck, Selection, component_checks, selection_for, suites
 from .gating import changed_tests, red_on_parent
 from .ids import META_FILES
@@ -106,6 +108,7 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
                 box: Path | None, then: Callable[[judge.CheckRunner], dict] | None,
                 only: tuple[str, ...] | None = None) -> dict:
     policy = inspection.policy
+    budget = Budget(policy.time_limit)
     prefix = gitx.out(pkg.root, "rev-parse", "--show-prefix", check=False).strip()
     folder = prefix + policy.acceptance
     chosen = selection_for(inspection.changes, policy.components)
@@ -133,9 +136,10 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
     except gitx.GitError as exc:
         return verdict("git_error", str(exc), held_out=held)
     runner.box = box
-    with runner, started_services(pkg, policy, here, tree, bool(plan), inspection) as started:
+    with runner, started_services(pkg, policy, here, tree, bool(plan), inspection, budget) as started:
         if isinstance(started, dict):  # the containers didn't start: the checks that need them don't run
-            return verdict("check_failed", f"{services.CHECK} failed", checks=[started], held_out=held)
+            return verdict("check_failed", f"{services.CHECK} failed", checks=[started], held_out=held,
+                           timing=budget.report())
         migrate = migrate_check(policy, started)
         if migrate is not None:  # the database is empty: bring it to the schema first, as a check like the others
             plan = [migrate, *plan]
@@ -144,7 +148,8 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
         setups = [*setups, *(extra for extra in app_setups(policy, plan) if extra not in setups)]
         outcome = _judge(pkg, ident, inspection, plan, runner, tree=tree, folder=folder, held=held,
                          acceptance=acceptance, done=done, ignore=ignore, keep_going=keep_going, red=red,
-                         strength=strength, on_check=on_check, box=box, setups=setups)
+                         strength=strength, on_check=on_check, box=box, setups=setups, budget=budget)
+        outcome["timing"] = budget.report()
         if policy.components:
             outcome["components"] = chosen.to_dict()
         if started is not None:
@@ -170,7 +175,8 @@ def relay_works() -> bool:
 
 @contextlib.contextmanager
 def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path | None, wanted: bool,
-              inspection: gate.Inspection | None = None) -> Iterator[list[services.Port] | dict | None]:
+              inspection: gate.Inspection | None = None,
+              budget: Budget | None = None) -> Iterator[list[services.Port] | dict | None]:
     """Start the containers `gate.services` names for the length of the checks, and remove them afterwards whatever
     happens. Gives the ports they publish (the checks read them as `DB_HOST` and `DB_PORT`: `policy.run.values`),
     None when the package names no containers or no check runs, or, when they didn't start, the failed `services`
@@ -184,12 +190,17 @@ def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path |
     before = policy.run
     created = True
     bridge: relay.Bridge | None = None
+    budget = budget or Budget()
     try:
         try:
-            ports = compose.up()
+            with budget.step(services.CHECK):  # they get what is left of the run's time, when it has a limit
+                ports = compose.up(budget.allow(services.UP_TIMEOUT))
         except services.ServiceError as exc:
             created = exc.kind not in services.NOTHING_STARTED
-            yield services.failed_check(exc, policy.services)
+            failed = services.failed_check(exc, policy.services)
+            if exc.kind == "timeout" and budget.over():  # the wait was cut to what was left of the run's time
+                failed = budget.stopped({**failed, "timed_out": True})
+            yield failed
             return
         told = services.check_variables(ports)
         if relay_works():  # a sandboxed check has no network: carry these ports, and only these, into its namespace
@@ -210,24 +221,37 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
            tree: Path | None, folder: str, held: dict | None, acceptance: bool, done: set[str] | None,
            ignore: list[str] | tuple[str, ...], keep_going: bool, red: bool, strength: bool,
            on_check: Callable[[Check], None] | None, box: Path | None,
-           setups: Sequence[ComponentCheck] = ()) -> dict:
+           setups: Sequence[ComponentCheck] = (), budget: Budget | None = None) -> dict:
     """Steps 2 to 5 in the runner's tree: setup, the checks, the reports, red on parent and the strength check.
     `tree` is the worktree the held-out tests were set up in (the black-box folder is filled again from it)."""
     policy = inspection.policy
+    budget = budget or Budget()
     if tree is not None:
         setup = policy.commands.get("setup")
+        todo = [each.label for each in setups] + [check.name for check in plan]
         if setup and setup.strip() != "true" and plan:  # a fresh tree has no installed dependencies yet
-            prepared = runner.setup(setup, policy.run)
+            if budget.over():
+                return out_of_time(budget, ["setup", *todo], [], held)
+            with budget.step("setup"):
+                prepared = runner.setup(setup, capped(policy.run, budget))
+            prepared = budget.stopped(prepared)
             if not prepared["passed"]:
                 return verdict("check_failed", f"setup ({setup}) failed", checks=[prepared], held_out=held)
-        for each in setups if plan else ():  # then each component the change runs, in its own folder
-            prepared = runner.setup(each.command, policy.run, name=each.label, folder=each.path)
+        for index, each in enumerate(setups if plan else ()):  # then each component the change runs, in its folder
+            if budget.over():
+                return out_of_time(budget, todo[index:], [], held)
+            with budget.step(each.label):
+                prepared = runner.setup(each.command, capped(policy.run, budget), name=each.label, folder=each.path)
+            prepared = budget.stopped(prepared)
             if not prepared["passed"]:
                 return verdict("check_failed", f"{each.label} ({each.command}) failed", checks=[prepared],
                                held_out=held)
     checks: list[dict] = []
     before = tree_state(runner.top) if tree is not None else None
-    for check in plan:
+    for index, check in enumerate(plan):
+        if budget.over():  # no time left: the checks still to run don't, and the run fails saying so
+            checks.append(budget.exhausted([waiting.name for waiting in plan[index:]]))
+            break
         if on_check:
             on_check(check)
         black_box = box if check.name == "acceptance" else None
@@ -238,11 +262,13 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
                 return verdict("git_error", str(exc), checks=checks, held_out=held)
         runner.lock()
         try:
-            checks.append(runner.run(check, policy.run, ignore=list(ignore), black_box=black_box,
-                                     oracle=oracle_entry(policy) if black_box is not None else None,
-                                     app=app_for(policy, check)))
+            with budget.step(check.name):
+                ran = runner.run(check, capped(policy.run, budget), ignore=list(ignore), black_box=black_box,
+                                 oracle=oracle_entry(policy) if black_box is not None else None,
+                                 app=app_for(policy, check))
         finally:
             runner.unlock()
+        checks.append({**budget.stopped(ran), "seconds": round(budget.steps[-1][1], 1)})
         if black_box is not None:
             _as_in_tree(checks[-1], black_box, folder)
         if before is not None:
@@ -267,7 +293,15 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
     refused = [f for f in inspection.blocking() if f["kind"] in RESULT_KINDS]
     if refused:
         return verdict(gate.refusal(refused), refused[0]["message"], findings=refused, checks=checks, held_out=held)
-    parent = red_on_parent(pkg, ident, inspection, inspection.verify_command, hide=runner.hidden()) if red else None
+    parent = None
+    if red:
+        if budget.over():
+            return out_of_time(budget, ["red on parent"], checks, held)
+        with budget.step("red on parent"):  # each command it runs there gets what is left when it starts
+            parent = red_on_parent(pkg, ident, inspection, inspection.verify_command, hide=runner.hidden(),
+                                   settings=lambda: capped(policy.run, budget))
+        if budget.over():  # a run stopped on the parent shows nothing about the tests: out of time, not red
+            return out_of_time(budget, [], checks, held, stopped="red on parent")
     refused = [f for f in inspection.blocking() if f["kind"] == "tests_pass_on_parent"]
     if refused:
         return verdict(gate.refusal(refused), refused[0]["message"], findings=refused, checks=checks, held_out=held,
@@ -279,14 +313,29 @@ def _judge(pkg: Package, ident: str, inspection: gate.Inspection, plan: list[Che
             verify = _tests_of(policy)
         elif verify is None:
             verify = next((c for c in plan if c.name == "test"), None)
-        if verify is not None:
-            tested = mutation.check(pkg, inspection, runner.here, verify, policy.run, timeout=policy.mutation_timeout,
-                                    ignore=[policy.acceptance], sandbox=runner.sandbox, hide=runner.hidden())
+        if verify is not None:  # with what is left of the run's time, when that is less than its own
+            with budget.step("strength"):
+                tested = mutation.check(pkg, inspection, runner.here, verify, capped(policy.run, budget),
+                                        timeout=budget.allow(policy.mutation_timeout), ignore=[policy.acceptance],
+                                        sandbox=runner.sandbox, hide=runner.hidden())
             weak = mutation.finding(tested)
             if weak:
                 inspection.add(weak)
     return verdict(None, f"{ident} passes the done gate", checks=checks, held_out=held, red_on_parent=parent,
                    strength=tested)
+
+
+def capped(settings: Settings, budget: Budget) -> Settings:
+    """`settings` with the time a check may take cut to what is left of the run's (`gate.time_limit`)."""
+    return dataclasses.replace(settings, timeout=budget.allow(settings.timeout))
+
+
+def out_of_time(budget: Budget, waiting: Sequence[str], checks: list[dict], held: dict | None,
+                stopped: str = "") -> dict:
+    """The verdict of a run that reached `gate.time_limit` before `waiting` ran, or while `stopped` did: a failed
+    check that says so."""
+    return verdict("check_failed", f"{CHECK_TIME_LIMIT} failed", checks=[*checks, budget.exhausted(waiting, stopped)],
+                   held_out=held)
 
 
 def _tests_of(policy: gate.Policy) -> Callable[[str], Check | None]:

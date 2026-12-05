@@ -408,6 +408,7 @@ def _land_one(pkg: Package, claim: cl.Claim, ref: str, *, verify: bool, dry_run:
     return {**result, "landed": True, "commit": commit, "checks": checks, "warnings": warnings,
             "held_out": checked["held_out"], "reverified": checked["reverified"], "review": approved,
             "red_on_parent": checked["red_on_parent"], "strength": checked.get("strength"),
+            **({"timing": checked["timing"]} if checked.get("timing") else {}),
             "checks_skipped": None if (verify and pkg.repo_layout) else
             ("--no-verify" if not verify else "this is a planning package, not a scaffolded repo")}
 
@@ -439,7 +440,7 @@ def _check_merge(pkg: Package, claim: cl.Claim, ref: str, inspection: gate.Inspe
                                                                     on_check))
         checks = outcome["checks"]
         out.update(held_out=outcome.get("held_out"), red_on_parent=outcome.get("red_on_parent"),
-                   strength=outcome.get("strength"))
+                   strength=outcome.get("strength"), timing=outcome.get("timing"))
         if outcome["reason"] == "git_error":
             return {"reason": "git_error", "message": outcome["message"]}
         if outcome["reason"] == "check_failed" and checks and checks[-1]["name"] == "setup":
@@ -473,7 +474,7 @@ def _failed(pkg: Package, claim: cl.Claim, result: dict, checks: list[dict], che
     item's (B14). A held-out failure is named by the item whose held-out tests failed."""
     failed = checks[-1]
     name = check.name
-    if name in BASE_CHECKED:
+    if name in BASE_CHECKED and not failed.get("time_limit"):  # stopped by the run's limit: no time for more
         on_base = _on_base(tree, here, before, check, folder, policy, lead=pkg.root)
         if on_base is not None and not on_base["passed"]:
             base = integration_branch(pkg)

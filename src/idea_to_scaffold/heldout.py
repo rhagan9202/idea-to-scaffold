@@ -85,6 +85,8 @@ def redacted(check: dict, folder: str, acceptance: str | None = None) -> dict:
                   "why. The lead sees it with its gate --show-held-out.")
     else:
         output = _hidden(check, folder, acceptance)
+    if check.get("timed_out"):  # the last line of a check that was stopped is the gate's own: which limit it reached
+        output += "\n" + str(check.get("output") or "").split("\n")[-1]
     out = {**check, "held_out_hidden": True, "output": output}
     if isinstance(results, dict):
         out["results"] = {k: results[k] for k in COUNTS if k in results}

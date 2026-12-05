@@ -150,6 +150,7 @@ gate:                              # optional; the done gate's settings (workflo
   acceptance_remote: "https://..." # optional; a repository the agents can't read that holds the held-out store
   mutation: warn                   # off (the default) or warn: the test-strength check on the changed lines; `its scaffold` writes warn
   mutation_timeout: 120            # seconds the test-strength check may take in all (default 120)
+  time_limit: 900                  # optional; seconds one gate run may take in all (containers, setup, every check, red on parent, test strength). Each step gets what is left; at the limit the run stops and fails with a check named time_limit that says what didn't run and where the time went. `its scaffold` writes 900; not set, there is no limit. timeout is one check's limit
   max_candidates: 3                # candidate branches `its adopt` takes for one item (default 3)
   check_tree: scratch              # scratch (default): land's and gate's checks run in a copy with a repository of its own; worktree: in the merge worktree
   sandbox: auto                    # auto (default): checks run sandboxed where that works (Linux), else without; require: fail where it doesn't; off

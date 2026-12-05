@@ -48,6 +48,7 @@ from . import claims as cl
 from . import deps, gitx, heldout, tamper
 from .apps import Program, parse_app
 from .backlog import BACKLOG, BRANCH_FIELDS, BacklogItem, check_proposal, parse_backlog
+from .budget import parse as parse_time_limit
 from .checks import Settings
 from .components import Component, parse_components
 from .ids import FIELD_RE, META_FILES
@@ -157,6 +158,7 @@ class Policy:
     components: list[Component] = field(default_factory=list)  # package.yaml's well-formed components
     services: Services | None = None  # gate.services: the containers a gate run starts (services.py)
     app: tuple[Program, ...] = ()  # gate.app: the programs running while the held-out tests run (apps.py)
+    time_limit: float | None = None  # gate.time_limit: seconds one run may take in all (budget.py); None: no limit
 
     @classmethod
     def of(cls, manifest: dict, source: str) -> Policy:
@@ -192,7 +194,8 @@ class Policy:
                    components=parse_components(manifest.get("components") if isinstance(manifest, dict)
                                                else None).items,
                    services=parse_services(gate.get("services"))[0],
-                   app=parse_app(gate.get("app"))[0])
+                   app=parse_app(gate.get("app"))[0],
+                   time_limit=parse_time_limit(gate.get("time_limit")))
 
     def mode(self, kind: str) -> str:
         return self.modes.get(kind, "enforce")

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from . import blocks, fit, gitx
 from .apps import parse_app
 from .backlog import RISKS, bad_touches, find_cycles, load_backlog, proposal_problems
+from .budget import problem as time_limit_problem
 from .components import item_problems
 from .gate import Policy
 from .ids import (
@@ -97,6 +98,9 @@ def _check_manifest(pkg: Package, r: Report) -> None:
                     for problem in parse_services(gate.get("services") if isinstance(gate, dict) else None)[1])
     r.errors.extend(f"package.yaml: {problem}"
                     for problem in parse_app(gate.get("app") if isinstance(gate, dict) else None)[1])
+    wrong = time_limit_problem(gate.get("time_limit") if isinstance(gate, dict) else None)
+    if wrong:
+        r.errors.append(f"package.yaml: {wrong}")
 
 
 def _check_links(pkg: Package, rel: str, body: str, r: Report, slug_cache: dict) -> None:
