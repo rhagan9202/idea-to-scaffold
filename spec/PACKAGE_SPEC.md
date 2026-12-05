@@ -158,6 +158,7 @@ gate:                              # optional; the done gate's settings (workflo
   services:                        # optional; the containers done, land and gate start before their checks and remove after; a check reads DB_HOST and DB_PORT for a service named db
     compose: compose.yaml          #   the compose file, from the repository root (this is the default)
     start: [db]                    #   the compose services to start and wait for
+    acceptance: []                 #   optional; the ones of start only the held-out tests use (a browser): a run without held-out tests, its done always, doesn't start them
     migrate: "uv run alembic upgrade head"  #   optional; run once they are healthy, before any check: every gate run's database starts empty. Or {command: ..., folder: apps/api}
   app:                             # optional; the programs the gate starts for the held-out tests (commands.acceptance) and stops afterwards, in this order. No other check gets them
     api:                           #   a name: letters, digits, - and _

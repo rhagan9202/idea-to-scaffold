@@ -13,6 +13,13 @@ database it finds is always empty, and after `migrate` it has the schema of the 
 
         migrate: {command: "uv run alembic upgrade head", folder: apps/api}   # or just the command
 
+`acceptance` is optional: the services of `start` that only the held-out tests use, such as the browser they drive.
+A run that doesn't run the held-out tests (`its done`, and a land or gate run with none to run) doesn't start them
+(`Services.for_run`), so an agent's machine needs no browser image to finish an item:
+
+        start: [db, browser]
+        acceptance: [browser]
+
 `Compose` runs Docker Compose for one gate run: `up` starts the services under a project name of the run's own
 and returns when each is healthy, with the ports they publish; `down` removes the containers and their volumes.
 Each service is asked for any free port (`DB_PORT=0` for a service named `db`: the scaffold's compose file reads
@@ -33,14 +40,14 @@ import re
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
 
 from .components import clean_path
 
-SETTINGS = ("compose", "start", "migrate")
+SETTINGS = ("compose", "start", "acceptance", "migrate")
 MIGRATE_SETTINGS = ("command", "folder")
 MIGRATE = "migrate"  # the name of the gate's check that brings the empty database to the schema
 DEFAULT_COMPOSE = "compose.yaml"
@@ -69,6 +76,16 @@ class Services:
     compose: str             # the compose file, from the repository root
     start: tuple[str, ...]   # the compose services to start, in the order written
     migrate: Migrate | None = None  # run once the services are healthy, before any check
+    acceptance: tuple[str, ...] = ()  # the ones of `start` only the held-out tests use (a browser)
+
+    def for_run(self, acceptance: bool) -> Services | None:
+        """The services a run starts: all of them when it runs the held-out tests, and otherwise the ones the other
+        checks use. None when that leaves nothing to start. `its done` never runs the held-out tests, so it never
+        builds or waits for a browser."""
+        if acceptance or not self.acceptance:
+            return self
+        start = tuple(name for name in self.start if name not in self.acceptance)
+        return replace(self, start=start) if start else None
 
 
 @dataclass(frozen=True)
@@ -118,9 +135,30 @@ def parse_services(written: object) -> tuple[Services | None, list[str]]:
                 problems.append(f"gate.services.start names {name} twice")
             else:
                 names.append(name)
+    only, wrong = parse_acceptance(written.get("acceptance"), names)
+    problems += wrong
     migrate, wrong = parse_migrate(written.get("migrate"))
     problems += wrong
-    return (None, problems) if problems else (Services(compose, tuple(names), migrate), [])
+    return (None, problems) if problems else (Services(compose, tuple(names), migrate, only), [])
+
+
+def parse_acceptance(written: object, start: Sequence[str]) -> tuple[tuple[str, ...], list[str]]:
+    """`gate.services.acceptance`: the services of `start` that only the held-out tests use."""
+    where = "gate.services.acceptance"
+    if written is None:
+        return (), []
+    if not isinstance(written, list):
+        return (), [f"{where} must be a list of service names, not {_kind(written)}"]
+    names: list[str] = []
+    problems: list[str] = []
+    for name in written:
+        if not isinstance(name, str) or name not in start:
+            problems.append(f"{where}: {name!r} isn't one of gate.services.start")
+        elif name in names:
+            problems.append(f"{where} names {name} twice")
+        else:
+            names.append(name)
+    return (() if problems else tuple(names)), problems
 
 
 def parse_migrate(written: object) -> tuple[Migrate | None, list[str]]:
