@@ -60,7 +60,8 @@ SERVICES_BLOCK = (
     "  # of its own, empty, and a check reaches it at DB_HOST and DB_PORT. Docker has to be running for done, land and\n"
     "  # gate. Once the api has migrations, name the command that runs them: it runs first, on the empty database.\n"
     "  # The browser is the one the end-to-end tests drive (BROWSER_HOST and BROWSER_PORT; e2e/playwright.config.ts).\n"
-    "  services:\n    compose: compose.yaml\n    start: [db, browser]\n"
+    "  # Only the held-out tests use it (acceptance), so its done, which never runs them, doesn't start or build it.\n"
+    "  services:\n    compose: compose.yaml\n    start: [db, browser]\n    acceptance: [browser]\n"
     "    # migrate: {command: \"uv run alembic upgrade head\", folder: apps/api}\n"
 )
 

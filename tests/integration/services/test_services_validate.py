@@ -23,7 +23,7 @@ def test_r12_validate_accepts_well_formed_services(plan, capsys):
 
 
 @pytest.mark.parametrize("gate, problem", [
-    ("gate:\n  services: db\n", "package.yaml: gate.services must be a mapping (compose, start, migrate), not str"),
+    ("gate:\n  services: db\n", "package.yaml: gate.services must be a mapping (compose, start, acceptance, migrate), not str"),
     ("gate:\n  services:\n    start: [db, db]\n", "package.yaml: gate.services.start names db twice"),
     ("gate:\n  services:\n    compose: ../compose.yaml\n    start: [db]\n",
      "package.yaml: gate.services.compose '../compose.yaml' can't leave the repository (..)"),

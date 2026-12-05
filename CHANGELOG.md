@@ -114,6 +114,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   counted: Playwright runs none of them.
 - On Windows the app's launcher no longer ends with an error of its own when a program that is still ending holds
   its log open: the folder is left behind and the tests' exit code stands.
+- `gate.services.acceptance` names the services of `start` that only the held-out tests use, such as the browser
+  they drive. A run that runs no held-out test doesn't start them: `its done` never does, and `its land` and
+  `its gate` only when an item has held-out tests to run. An agent's machine then needs no browser image to finish
+  an item, and `its done` doesn't spend a build on one. `its scaffold` writes `acceptance: [browser]` for a
+  repository of components; without the setting every run starts every service, as before. `its validate` fails on
+  a name that isn't one of `start`.
 - One gate run has a time limit: `gate.time_limit`, in seconds, covers the containers, setup, every check, red on
   parent and the test-strength check together (`gate.timeout` is still one check's limit). Each step gets what is
   left, so a check that is still running when the time is gone is stopped and says it was the run's limit; a run

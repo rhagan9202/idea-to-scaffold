@@ -136,7 +136,9 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
     except gitx.GitError as exc:
         return verdict("git_error", str(exc), held_out=held)
     runner.box = box
-    with runner, started_services(pkg, policy, here, tree, bool(plan), inspection, budget) as started:
+    held_out_runs = any(check.name == "acceptance" for check in plan)
+    with runner, started_services(pkg, policy, here, tree, bool(plan), inspection, budget,
+                                  acceptance=held_out_runs) as started:
         if isinstance(started, dict):  # the containers didn't start: the checks that need them don't run
             return verdict("check_failed", f"{services.CHECK} failed", checks=[started], held_out=held,
                            timing=budget.report())
@@ -176,17 +178,21 @@ def relay_works() -> bool:
 @contextlib.contextmanager
 def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path | None, wanted: bool,
               inspection: gate.Inspection | None = None,
-              budget: Budget | None = None) -> Iterator[list[services.Port] | dict | None]:
+              budget: Budget | None = None,
+              acceptance: bool = True) -> Iterator[list[services.Port] | dict | None]:
     """Start the containers `gate.services` names for the length of the checks, and remove them afterwards whatever
     happens. Gives the ports they publish (the checks read them as `DB_HOST` and `DB_PORT`: `policy.run.values`),
     None when the package names no containers or no check runs, or, when they didn't start, the failed `services`
     check. The compose file is the one in the tree being checked: `gate.inspect` has already refused a branch that
-    changed it (`services_changed`). Containers Docker couldn't remove are a warning (`services_left_behind`)."""
-    if policy.services is None or not wanted:
+    changed it (`services_changed`). Containers Docker couldn't remove are a warning (`services_left_behind`).
+    Without `acceptance` (no held-out test runs) the services only those tests use stay off
+    (`gate.services.acceptance`)."""
+    asked = policy.services.for_run(acceptance) if policy.services is not None and wanted else None
+    if asked is None:
         yield None
         return
     top = tree if tree is not None else Path(gitx.out(here, "rev-parse", "--show-toplevel", check=False).strip() or here)
-    compose = services.Compose(top, policy.services, services.project_name(pkg.slug, secrets.token_hex(4)))
+    compose = services.Compose(top, asked, services.project_name(pkg.slug, secrets.token_hex(4)))
     before = policy.run
     created = True
     bridge: relay.Bridge | None = None
@@ -197,7 +203,7 @@ def started_services(pkg: Package, policy: gate.Policy, here: Path, tree: Path |
                 ports = compose.up(budget.allow(services.UP_TIMEOUT))
         except services.ServiceError as exc:
             created = exc.kind not in services.NOTHING_STARTED
-            failed = services.failed_check(exc, policy.services)
+            failed = services.failed_check(exc, asked)
             if exc.kind == "timeout" and budget.over():  # the wait was cut to what was left of the run's time
                 failed = budget.stopped({**failed, "timed_out": True})
             yield failed
