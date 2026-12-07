@@ -6,7 +6,7 @@ import math
 import time
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from idea_to_scaffold import budget
@@ -70,6 +70,7 @@ ANYTHING = st.one_of(st.none(), st.booleans(), st.integers(), st.floats(allow_na
 
 
 @given(ANYTHING)
+@example(2**53 + 1)  # no float holds it exactly: the limit is the nearest one
 def test_r18_whatever_is_written_is_a_limit_or_a_problem_never_both_and_never_an_error(value):
     parsed, problem = budget.parse(value), budget.problem(value)
     if value is None:
@@ -77,7 +78,7 @@ def test_r18_whatever_is_written_is_a_limit_or_a_problem_never_both_and_never_an
     else:
         assert (parsed is None) != (problem is None)
     if parsed is not None:
-        assert math.isfinite(parsed) and parsed > 0 and parsed == value
+        assert math.isfinite(parsed) and parsed > 0 and parsed == float(value)  # an int above 2**53 is rounded
     if problem is not None:
         assert problem.startswith("gate.time_limit must be a number of seconds")
 
