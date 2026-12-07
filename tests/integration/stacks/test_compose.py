@@ -68,9 +68,9 @@ def _gate_section(root: Path) -> dict:
 
 def test_r12_a_fullstack_scaffolds_gate_starts_the_database_of_its_compose_file(plan, tmp_path):
     root = scaffold(_components(plan, WEB, API), tmp_path / "out", git=False).path
-    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db", "browser"]}
+    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db", "browser"], "acceptance": ["browser"]}
     asked = Policy.of(Package.load(root).manifest, "test").services
-    assert asked == Services("compose.yaml", ("db", "browser"), None)
+    assert asked == Services("compose.yaml", ("db", "browser"), None, ("browser",))  # R19: the browser is the held-out tests'
     compose = yaml.safe_load((root / asked.compose).read_text(encoding="utf-8"))
     assert set(asked.start) <= set(compose["services"])
     assert "profiles" not in compose["services"]["db"]  # plain `up` starts it
@@ -101,7 +101,7 @@ def test_r12_the_migrate_line_a_scaffold_suggests_is_one_the_gate_accepts(plan, 
 def test_r12_a_repository_of_python_components_gets_the_same_settings(plan, tmp_path):
     root = scaffold(_components(plan, API, names="api"), tmp_path / "out", git=False).path
     assert (root / "compose.yaml").is_file()
-    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db", "browser"]}
+    assert _gate_section(root)["services"] == {"compose": "compose.yaml", "start": ["db", "browser"], "acceptance": ["browser"]}
 
 
 def test_r12_a_scaffold_of_one_stack_starts_no_containers(plan, tmp_path):
