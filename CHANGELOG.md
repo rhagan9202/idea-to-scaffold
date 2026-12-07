@@ -120,6 +120,13 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
   an item, and `its done` doesn't spend a build on one. `its scaffold` writes `acceptance: [browser]` for a
   repository of components; without the setting every run starts every service, as before. `its validate` fails on
   a name that isn't one of `start`.
+- A branch that changes a done item's files checks that item again. `its done` and `its verify` run the Verify of
+  every other done item whose Touches cover a file the branch changed, after the item's own checks, and refresh
+  those items' `Verified` marks, as `its land` already did on the merge. One that fails refuses the item: the
+  branch broke work that was done. `its gate` runs them too, so the mark is never taken on trust, and the gate lets
+  a branch change that one field of another done item. Before, a pull request for a later item that edited an
+  earlier item's file failed `its drift --check` although every check passed, and `its verify` of the earlier item
+  refused on the branch.
 - One gate run has a time limit: `gate.time_limit`, in seconds, covers the containers, setup, every check, red on
   parent and the test-strength check together (`gate.timeout` is still one check's limit). Each step gets what is
   left, so a check that is still running when the time is gone is stopped and says it was the run's limit; a run

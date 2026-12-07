@@ -581,6 +581,8 @@ def _plan_findings(pkg: Package, ident: str, texts: dict[str, str | None], resul
             continue
         a, b = mine.get(other), forked.get(other)
         skip = leaves(other, a)
+        if a is not None and b is not None and a.status == b.status == "done":
+            skip = skip | {"verified"}  # its done checked it again after changing its files (pipeline.reverify)
         body_a = _item_body(mine_text or "", a, skip) if a else None
         body_b = _item_body(fork_text or "", b, skip) if b else None
         if body_a == body_b:

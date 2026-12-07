@@ -38,7 +38,6 @@ from .contract import EXIT_NOT_LANDED, SCHEMA, WorkError
 from .locking import holding_lock
 from .mirror import refresh_mirror
 from .package import Package
-from .touches import covered
 from .verified import SKIPPED_MARK, touches_hash_at
 from .view import integration_branch, remote_of, shown
 
@@ -537,31 +536,16 @@ def _reverify(pkg: Package, ident: str, runner: judge.CheckRunner, here: Path, b
               on_check: Callable[[str, Check], None] | None) -> dict:
     """Run again the Verify command of every other done item whose Touches the merge changed, so its Verified mark
     can be refreshed in the merge commit and `its drift` stays quiet for what land has checked. One that fails
-    refuses the landing: the merge broke an item that was done. They run in `runner`'s tree, where the item's own
-    checks ran; `here` is the merge worktree's package folder."""
-    merged = Package.load(here)
+    refuses the landing: the merge broke an item that was done (`pipeline.reverify`). `here` is the merge worktree's
+    package folder."""
     changed = [f for f in _git(here, "diff", "-z", "--name-only", "--relative", before, "HEAD").stdout.split("\0") if f]
-    checks: list[dict] = []
-    again: list[str] = []
-    for other in load_backlog(merged):
-        if other.id == ident or other.status != "done" or not other.touches or not other.verify_command:
-            continue
-        if (other.get("Verified") or "").startswith("skipped") or not any(covered(f, other.touches) for f in changed):
-            continue
-        check = Check(f"verify {other.id}", other.verify_command)
-        if on_check:
-            on_check(ident, check)
-        runner.lock()
-        try:
-            checks.append(runner.run(check, settings))
-        finally:
-            runner.unlock()
-        if not checks[-1]["passed"]:
-            return {"reason": "check_failed", "checks": checks,
-                    "message": f"{other.id}'s Verify fails on the merged result ({other.verify_command}), so merging "
-                               f"{ident} broke work that was done; {ident} was not landed"}
-        again.append(other.id)
-    return {"checks": checks, "reverified": again}
+    out = pipeline.reverify(here, ident, changed, runner, settings,
+                            (lambda check: on_check(ident, check)) if on_check else None)
+    if "reason" in out:
+        other, command = out.pop("broken"), out.pop("command")
+        out["message"] = (f"{other}'s Verify fails on the merged result ({command}), so merging {ident} broke work "
+                          f"that was done; {ident} was not landed")
+    return out
 
 
 def _mark_landed(here: Path, tree: Path, ident: str, before: str, others: list[str], *, set_done: bool = False,
