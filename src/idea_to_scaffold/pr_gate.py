@@ -328,17 +328,25 @@ def _run(pkg: Package, ident: str, inspection: gate.Inspection, base: str, head:
             outcome = pipeline.run_checks(pkg, ident, inspection, inspection.planned, here, tree=tree,
                                           acceptance=stage != "changes", done=done, red=stage != "held-out",
                                           only=("acceptance",) if stage == "held-out" else None,
-                                          on_check=(lambda c: on_check(ident, c)) if on_check else None)
+                                          on_check=(lambda c: on_check(ident, c)) if on_check else None,
+                                          then=None if stage == "held-out" else lambda runner: pipeline.reverify(
+                                              here, ident, [change.path for change in inspection.changes], runner,
+                                              inspection.policy.run,
+                                              (lambda c: on_check(ident, c)) if on_check else None))
     except gitx.GitError as exc:
         raise WorkError("git_error", f"couldn't check {ident} merged into {base}: {exc}") from exc
     if outcome["reason"] == "git_error":
         raise WorkError("git_error", outcome["message"])
+    others = outcome.get("then") or {}
+    outcome["checks"] = outcome["checks"] + others.get("checks", [])
+    if "reason" in others:  # a done item the branch changed no longer passes its Verify: a branch can't vouch for it
+        outcome.update(reason=others["reason"], message=others["message"])
     message = outcome["message"]
     if outcome["reason"] == "check_failed" and outcome.get("held_out_failed"):
         message += f": the held-out tests of {', '.join(outcome['held_out_failed'])}"
     out = {**_verdict(inspection, outcome["reason"], message, outcome["findings"]), "checks": outcome["checks"],
            "held_out": outcome.get("held_out"), "red_on_parent": outcome.get("red_on_parent"),
-           "strength": outcome.get("strength"), "merge": merge}
+           "strength": outcome.get("strength"), "merge": merge, "reverified": others.get("reverified", [])}
     if outcome.get("held_out_failed"):
         out["held_out_failed"] = outcome["held_out_failed"]
     if outcome.get("components"):

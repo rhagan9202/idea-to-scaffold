@@ -4,12 +4,14 @@ A failure raises `WorkError` with the refusal's or the failed check's code, and 
 saying which attempt failed and what to try again."""
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 
 from . import claims as cl
-from . import gate, gitx, heldout, ledger, pipeline
+from . import gate, gitx, heldout, judge, ledger, pipeline
 from .backlog import (
     BacklogError,
     BacklogItem,
@@ -165,6 +167,7 @@ def _done(
     skipped = None
     red = None
     clean_run = None
+    reverified: list[str] = []
     if not verify:
         skipped = "--no-verify"
     elif not pkg.repo_layout:
@@ -189,6 +192,13 @@ def _done(
         if outcome["reason"] is not None:
             raise gate_error(ident, outcome["findings"], inspection, checks=results)
         red = outcome.get("red_on_parent")
+        others = outcome.get("then") or {}
+        results = results + others.get("checks", [])
+        if "reason" in others:
+            raise WorkError("check_failed", f"{ident} is not done: {others['message']}; fix it, or if {others['broken']}"
+                            " has to change, say so (its block)", EXIT_CHECK_FAILED,
+                            {"id": ident, "checks": results, "broken": others["broken"]})
+        reverified = others.get("reverified", [])
         if ignored:
             inspection.add({
                 "kind": "ignored_files", "files": ignored,
@@ -208,6 +218,7 @@ def _done(
         "setup_files": inspection.setup_files,
         "red_on_parent": red,
         "clean": clean_run,
+        "reverified": reverified,
     }
     common["warnings"] = inspection.warnings  # checks in warn mode: reported, never refusing
     waived = inspection.waived  # every other enforced finding refused the item above
@@ -224,6 +235,7 @@ def _done(
                                 details={"id": ident, "status": now.status, "was": item.status})
             previous = set_status(pkg, ident, "done")
             verified = mark_verified(pkg, ident, inspection, skipped=skipped == "--no-verify")
+            mark_others(pkg, reverified, inspection)
             if waived:
                 waiver = inspection.waiver
                 set_field(pkg, ident, "Override", f"{date.today().isoformat()}, waived "
@@ -253,15 +265,31 @@ def _checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Backlog
     if not clean or not cl.in_git(pkg.root):
         ignore = heldout.ignored_folders(pkg.root, inspection.policy.acceptance, items)
         return pipeline.run_checks(pkg, ident, inspection, item, pkg.root, ignore=ignore, keep_going=True, red=red,
-                                   on_check=on_check), None
+                                   on_check=on_check, then=_others(pkg.root, ident, inspection, on_check)), None
     ran = {"why": why, "ignored_files": ignored}
     try:
         commit = pipeline.snapshot(pkg.root)
         with pipeline.scratch(pkg.root, commit, "done") as (tree, here):
             return pipeline.run_checks(pkg, ident, inspection, item, here, tree=tree, keep_going=True, red=red,
-                                       on_check=on_check), ran
+                                       on_check=on_check, then=_others(here, ident, inspection, on_check)), ran
     except gitx.GitError as exc:
         return pipeline.verdict("git_error", str(exc)), ran
+
+
+def _others(here: Path, ident: str, inspection: gate.Inspection,
+            on_check: Callable[[Check], None] | None) -> Callable[[judge.CheckRunner], dict]:
+    """Once the item's own checks pass: check again every other done item whose files the branch changed, as
+    `its land` does on the merge (`pipeline.reverify`). A later item often edits a file an earlier one owns, and
+    without this `its drift --check` fails on a branch whose every check passed."""
+    changed = [change.path for change in inspection.changes]
+    return lambda runner: pipeline.reverify(here, ident, changed, runner, inspection.policy.run, on_check)
+
+
+def mark_others(pkg: Package, others: list[str], inspection: gate.Inspection) -> dict[str, str]:
+    """Refresh the Verified mark of the other items whose Verify passed again, from their own Touches."""
+    items = {item.id: item for item in load_backlog(pkg)}
+    return {other: mark_verified(pkg, other, dataclasses.replace(inspection, touches=items[other].touches))
+            for other in others}
 
 
 def verify(pkg: Package, ident: str, *, on_check: Callable[[Check], None] | None = None,
@@ -280,7 +308,9 @@ def verify(pkg: Package, ident: str, *, on_check: Callable[[Check], None] | None
         return result
     try:
         with holding_lock(pkg):
-            result["verified"] = mark_verified(pkg, ident, inspect_item(pkg, ident))
+            inspection = inspect_item(pkg, ident)
+            result["verified"] = mark_verified(pkg, ident, inspection)
+            mark_others(pkg, result.get("reverified", []), inspection)
     except BacklogError as exc:
         raise WorkError("bad_backlog", str(exc), details={"id": ident}) from exc
     refresh_mirror(pkg)

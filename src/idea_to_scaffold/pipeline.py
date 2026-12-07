@@ -35,7 +35,7 @@ from pathlib import Path
 from . import claims as cl
 from . import gate, gitx, heldout, judge, mutation, relay, services, tamper
 from .apps import Program
-from .backlog import BacklogItem
+from .backlog import BacklogItem, load_backlog
 from .budget import CHECK as CHECK_TIME_LIMIT
 from .budget import Budget
 from .checks import RESULT_KINDS, Check, Settings, checks_for, result_findings
@@ -45,6 +45,7 @@ from .ids import META_FILES
 from .linker import link_package
 from .mirror import BACKLOG_JSON
 from .package import Package
+from .touches import covered
 from .view import shown
 
 IDENTITY = gitx.IDENTITY  # for commits only `its` reads
@@ -159,6 +160,37 @@ def _run_checks(pkg: Package, ident: str, inspection: gate.Inspection, item: Bac
         if then is not None and outcome["passed"]:
             outcome["then"] = then(runner)
         return outcome
+
+
+def reverify(here: Path, ident: str, changed: Sequence[str], runner: judge.CheckRunner, settings: Settings,
+             on_check: Callable[[Check], None] | None = None) -> dict:
+    """Run again the Verify command of every other done item whose Touches cover one of the `changed` files
+    (package-relative), so its Verified mark can be refreshed and `its drift` stays quiet for what was checked here.
+    `here` is the package folder of the tree being checked, and they run in `runner`'s tree, where the item's own
+    checks ran. Returns the checks and `reverified` (the items), or with `reason` when one fails (`broken` is
+    the item and `command` its Verify): `ident`'s change broke an item that was done. An item set done unchecked
+    (`--no-verify`) has no mark to refresh and is left."""
+    checks: list[dict] = []
+    again: list[str] = []
+    for other in load_backlog(Package.load(here)):
+        if other.id == ident or other.status != "done" or not other.touches or not other.verify_command:
+            continue
+        if (other.get("Verified") or "").startswith("skipped") or not any(covered(f, other.touches) for f in changed):
+            continue
+        check = Check(f"verify {other.id}", other.verify_command)
+        if on_check:
+            on_check(check)
+        runner.lock()
+        try:
+            checks.append(runner.run(check, settings))
+        finally:
+            runner.unlock()
+        if not checks[-1]["passed"]:
+            return {"reason": "check_failed", "checks": checks, "broken": other.id, "command": other.verify_command,
+                    "message": f"{other.id}'s Verify fails ({other.verify_command}), so {ident}'s change broke work "
+                               "that was done"}
+        again.append(other.id)
+    return {"checks": checks, "reverified": again}
 
 
 def migrate_check(policy: gate.Policy, started: object) -> Check | None:
