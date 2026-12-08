@@ -18,7 +18,8 @@ from ...test_landing import git_identity, py, repo, work_on  # noqa: F401 - fixt
 from ...test_parallel import git, run_json, set_field, waive
 from ...unit.services.test_services import NOT_RUNNING, UNHEALTHY, Docker
 
-COMPOSE = "services:\n  db:\n    image: postgres\n  browser:\n    build: ./containers/browser\n"
+# The database's image is built here, so that the one service these tests start (db) has a folder to protect.
+COMPOSE = "services:\n  db:\n    build: ./containers/db\n  browser:\n    build: ./containers/browser\n"
 # The test command writes down where it was told the database is, in a file the test names.
 SEES = "import os, pathlib; pathlib.Path({seen!r}).write_text(os.environ.get('DB_HOST', '-') + ':' + os.environ.get('DB_PORT', '-'))"
 
@@ -46,8 +47,9 @@ def served(repo: Path, seen: Path) -> Path:  # noqa: F811
     assert old in text
     manifest.write_text(text.replace(old, json.dumps(py(SEES.format(seen=str(seen))))))
     (repo / "compose.yaml").write_text(COMPOSE)
-    (repo / "containers/browser").mkdir(parents=True)
-    (repo / "containers/browser/Dockerfile").write_text("FROM scratch\n")
+    for name in ("db", "browser"):
+        (repo / "containers" / name).mkdir(parents=True)
+        (repo / "containers" / name / "Dockerfile").write_text("FROM scratch\n")
     set_field(repo, "T-2.1", "Touches", "`src/**`, `compose.yaml`, `containers/**`, `deploy/**`")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "containers for the gate")
@@ -279,9 +281,9 @@ def test_r12_variables_the_gate_already_sets_are_kept_beside_the_containers(serv
 
 @pytest.mark.parametrize(("files", "named"), [
     ({"compose.yaml": COMPOSE + "  cache:\n    image: redis\n"}, ["compose.yaml"]),
-    ({"containers/browser/Dockerfile": "FROM evil\n"}, ["containers/browser/Dockerfile"]),
-    ({"containers/browser/run.sh": "#!/bin/sh\n", "compose.yaml": COMPOSE.replace("postgres", "postgres:1")},
-     ["compose.yaml", "containers/browser/run.sh"]),
+    ({"containers/db/Dockerfile": "FROM evil\n"}, ["containers/db/Dockerfile"]),
+    ({"containers/db/run.sh": "#!/bin/sh\n", "compose.yaml": COMPOSE.replace("./containers/browser", "./containers/chrome")},
+     ["compose.yaml", "containers/db/run.sh"]),
     ({"compose.yaml": None}, ["compose.yaml"]),
 ])
 def test_r12_a_branch_that_changes_what_the_containers_are_made_from_is_refused_before_any_starts(
@@ -294,6 +296,26 @@ def test_r12_a_branch_that_changes_what_the_containers_are_made_from_is_refused_
     assert found[0]["message"] == (
         f"the branch changed what the gate's containers are made from ({', '.join(named)}): the gate would start the "
         "branch's own database or browser beside its checks; change it on main first")
+    assert docker.ran == []
+
+
+def test_r12_a_folder_only_a_service_the_gate_doesnt_start_builds_from_is_free(served, docker, capsys):
+    """Issue 64: the compose file may describe more than the gate's containers (the app's own images, say). The gate
+    here starts db alone, so the browser's folder is a folder like any other, and the containers still start."""
+    _branch(served, {**WORK, "containers/browser/Dockerfile": "FROM other\n", "containers/browser/run.sh": "#!/bin/sh\n"})
+    code, out = _gate(capsys, served)
+    assert code == 0 and out["passed"] and not [f for f in out["findings"] if f["kind"] == "services_changed"], out
+    assert [c[0] for c in docker.commands] == ["up", "ps", "down"]
+
+
+def test_r12_a_folder_a_started_service_depends_on_is_protected(served, docker, capsys):
+    (served / "compose.yaml").write_text(COMPOSE.replace("build: ./containers/db\n",
+                                                         "build: ./containers/db\n    depends_on: [browser]\n"))
+    git(served, "commit", "-qam", "the database needs the browser's container")
+    _branch(served, {**WORK, "containers/browser/Dockerfile": "FROM other\n"})
+    code, out = _gate(capsys, served)
+    assert code == 12 and [f["files"] for f in out["findings"] if f["kind"] == "services_changed"] == [
+        ["containers/browser/Dockerfile"]], out
     assert docker.ran == []
 
 
@@ -311,7 +333,7 @@ def test_r12_moving_the_compose_file_away_is_the_same_change(served, docker, cap
 
 def test_r12_a_build_folder_the_branch_adds_to_its_own_compose_file_isnt_what_decides(served, docker, capsys):
     """What is protected is read from main's compose file: a file beside it is free, whatever the branch's says."""
-    _branch(served, {**WORK, "containers/README.md": "notes\n", "containers/browser-old/Dockerfile": "FROM scratch\n"})
+    _branch(served, {**WORK, "containers/README.md": "notes\n", "containers/db-old/Dockerfile": "FROM scratch\n"})
     code, out = _gate(capsys, served)
     assert code == 0 and not [f for f in out["findings"] if f["kind"] == "services_changed"], out
     assert [c[0] for c in docker.commands] == ["up", "ps", "down"]
@@ -338,7 +360,7 @@ def test_r12_without_gate_services_a_compose_file_is_a_file_like_any_other(repo,
 def test_r12_a_compose_file_on_main_that_isnt_text_protects_itself_and_nothing_else(served, docker, capsys):
     (served / "compose.yaml").write_bytes(b"\xff\xfe\x00services")
     git(served, "commit", "-qam", "a compose file that isn't text")
-    _branch(served, {**WORK, "containers/browser/Dockerfile": "FROM other\n"})
+    _branch(served, {**WORK, "containers/db/Dockerfile": "FROM other\n"})
     code, out = _gate(capsys, served)
     assert code == 0 and not [f for f in out["findings"] if f["kind"] == "services_changed"], out
     git(served, "checkout", "-q", "-b", "claude/T-2.1-more")

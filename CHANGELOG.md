@@ -6,6 +6,14 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 
 ## Unreleased
 
+### Gate
+
+- `services_changed` now protects only what the gate's containers are made from: the compose file, and the build
+  folders of the services `gate.services.start` names and of the services those depend on, link to or extend.
+  Before, every folder any service in the file built from was protected, so a compose file that also described the
+  app made every change to the app's code a refused change
+  ([#64](https://github.com/rhagan9202/idea-to-scaffold/issues/64)).
+
 ### Install and upgrade
 
 - `its upgrade` moves an install to the newest release tag with the installer it came from (`uv tool`, `pipx` or

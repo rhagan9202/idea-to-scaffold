@@ -16,6 +16,7 @@ from idea_to_scaffold.services import (
     build_folders,
     check_variables,
     failed_check,
+    needed,
     protects,
 )
 
@@ -103,7 +104,7 @@ def test_r12_reading_build_folders_never_raises_on_any_yaml_shape(data):
 
 
 def test_r12_the_compose_file_and_what_it_builds_from_are_protected():
-    wanted = Services("compose.yaml", ("db",))
+    wanted = Services("compose.yaml", ("db", "browser", "api"))
     assert protects(wanted, COMPOSE, "compose.yaml")
     assert protects(wanted, COMPOSE, "containers/browser/Dockerfile")
     assert protects(wanted, COMPOSE, "containers/browser/deep/er/package.json")
@@ -115,7 +116,7 @@ def test_r12_the_compose_file_and_what_it_builds_from_are_protected():
 
 
 def test_r12_build_folders_are_counted_from_the_compose_files_folder():
-    wanted = Services("deploy/compose.yaml", ("db",))
+    wanted = Services("deploy/compose.yaml", ("browser", "api"))
     assert protects(wanted, COMPOSE, "deploy/compose.yaml") and not protects(wanted, COMPOSE, "compose.yaml")
     assert protects(wanted, COMPOSE, "deploy/containers/browser/Dockerfile")
     assert not protects(wanted, COMPOSE, "containers/browser/Dockerfile")
@@ -124,9 +125,9 @@ def test_r12_build_folders_are_counted_from_the_compose_files_folder():
 
 
 def test_r12_a_compose_file_that_builds_from_its_own_folder_protects_every_file_at_the_root():
-    wanted = Services("compose.yaml", ("db",))
+    wanted = Services("compose.yaml", ("api",))
     assert protects(wanted, "services:\n  api:\n    build: .\n", "anything/at/all.py")
-    nested = Services("deploy/compose.yaml", ("db",))
+    nested = Services("deploy/compose.yaml", ("api",))
     assert protects(nested, "services:\n  api:\n    build: .\n", "deploy/Dockerfile")
     assert not protects(nested, "services:\n  api:\n    build: .\n", "src/app.py")
 
@@ -134,6 +135,78 @@ def test_r12_a_compose_file_that_builds_from_its_own_folder_protects_every_file_
 def test_r12_without_the_integration_branchs_compose_file_only_the_file_itself_is_protected():
     wanted = Services("compose.yaml", ("db",))
     assert protects(wanted, None, "compose.yaml") and not protects(wanted, None, "containers/browser/Dockerfile")
+
+
+# Issue 64: a compose file may describe the app beside the gate's containers. Only what the gate starts is protected.
+STACK = """\
+services:
+  db:
+    image: postgres
+  browser:
+    build: ./containers/browser
+    depends_on: [fonts]
+  fonts:
+    build: {context: containers/fonts}
+  api:
+    build: apps/api
+    depends_on:
+      db: {condition: service_healthy}
+  web:
+    build: ./apps/web
+    depends_on: [api]
+"""
+
+
+def test_r12_only_the_folders_of_the_services_the_gate_starts_are_protected():
+    wanted = Services("compose.yaml", ("db", "browser"))
+    assert build_folders(STACK, wanted.start) == ["containers/browser", "containers/fonts"]
+    assert protects(wanted, STACK, "containers/browser/Dockerfile")
+    assert not protects(wanted, STACK, "apps/api/main.py") and not protects(wanted, STACK, "apps/web/src/App.tsx")
+    assert protects(wanted, STACK, "compose.yaml")  # the file itself always is
+
+
+def test_r12_a_service_a_started_one_needs_is_protected_too():
+    assert protects(Services("compose.yaml", ("browser",)), STACK, "containers/fonts/Dockerfile")  # depends_on
+    assert build_folders(STACK, ("web",)) == ["apps/api", "apps/web"]  # web needs api, which needs db
+    assert build_folders(STACK, ("db",)) == [] and build_folders(STACK, ()) == []
+    assert build_folders(STACK, ("gone",)) == []  # a name the file doesn't describe
+    assert build_folders(STACK) == build_folders(STACK, ("db", "browser", "fonts", "api", "web"))  # no start: all
+
+
+def test_r12_needed_follows_depends_on_links_and_extends_in_every_form():
+    described = yaml.safe_load("""\
+a: {depends_on: [b], links: ["c:alias", d]}
+b: {depends_on: {e: {condition: service_started}}}
+c: {extends: f}
+d: {extends: {service: g}}
+e: {extends: {file: other.yaml, service: h}}
+f: {}
+g: {depends_on: [a]}
+h: {}
+i: {depends_on: [a]}
+""")
+    assert needed(described, ["a"]) == {"a", "b", "c", "d", "e", "f", "g"}  # not h (another file's), not i
+    assert needed(described, ["g"]) == {"a", "b", "c", "d", "e", "f", "g"}  # a loop ends
+    assert needed(described, ["h", "missing"]) == {"h"} and needed(described, []) == set()
+    assert needed(described, ["f", "h"]) == {"f", "h"}
+
+
+def test_r12_needed_reads_past_entries_that_arent_service_names():
+    described = {"a": {"depends_on": [1, None, "b"], "links": {2: {}, "c": {}}, "extends": {"service": 3}},
+                 "b": "not a mapping", "c": {"depends_on": "b", "extends": ["a"]}, "d": {"extends": {"service": "a"}}}
+    assert needed(described, ["a"]) == {"a", "b", "c"}
+    assert needed(described, ["d"]) == {"a", "b", "c", "d"}
+
+
+@given(st.dictionaries(st.sampled_from("abcde"), st.recursive(
+    st.none() | st.text(alphabet="abcde:", max_size=3),
+    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(
+        st.sampled_from(["depends_on", "links", "extends", "service", "file", "a", "b"]), inner, max_size=3),
+    max_leaves=8), max_size=5), st.lists(st.sampled_from("abcdef"), max_size=3))
+def test_r12_needed_never_raises_and_holds_what_was_started(described, start):
+    found = needed(described, start)
+    assert {name for name in start if name in described} <= found <= set(described)
+    assert needed(described, sorted(found)) == found  # nothing more follows from what was found
 
 
 # --- a start that didn't work ---------------------------------------------------------------------------------------
