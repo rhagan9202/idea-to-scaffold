@@ -153,7 +153,7 @@ def test_r18_out_of_time_after_a_check_the_checks_still_to_run_dont(run, capsys)
     check = _out_of_time(out)
     assert code == 5 and [(c["name"], c["passed"]) for c in out["checks"]] == [("test", True), ("time_limit", False)]
     assert re.fullmatch(re.escape(f"[its] the gate's run reached its limit of 900 s {LIMIT}: lint didn't run. "
-                                  "Where the time went: test 1000 s, setup ") + r"\d s", check["output"])
+                                  "Where the time went: test 1000 s, setup ") + r"\d+ s", check["output"])
     assert run.ran() == ["setup", "test"]
     assert "time_limit" not in out["checks"][0]  # the check that passed isn't the one that was stopped
 
@@ -215,15 +215,17 @@ def _stopped(check: dict, name: str, where: str) -> None:
 
 
 def test_r18_a_check_gets_what_is_left_of_the_runs_time_and_is_stopped_when_it_is_gone(run, capsys):
-    run.commands(setup=run.command("setup", jump=897), test=run.command("test", then=SLEEPS))
+    # Setup leaves 10 real seconds. With 3, a slow runner (Windows in CI) spent them before the test's process
+    # began, and the run ended as out of time with no check stopped.
+    run.commands(setup=run.command("setup", jump=890), test=run.command("test", then=SLEEPS))
     run.commit()
     _branch(run.root, WORK)
     began = time.monotonic()
     code, out = _gate(capsys, run.root)
-    assert time.monotonic() - began < 45  # stopped after the 3 seconds that were left, not its own 600 or its 60
+    assert time.monotonic() - began < 45  # stopped after the 10 seconds that were left, not its own 600 or its 60
     assert code == 5 and out["reason"] == "check_failed" and out["message"] == "test failed", out
     assert [c["name"] for c in out["checks"]] == ["test"]
-    _stopped(out["checks"][0], "test", r"setup 897 s, test [1-9] s")
+    _stopped(out["checks"][0], "test", r"setup 890 s, test ([1-9]|10) s")
     assert run.ran() == ["setup", "test"] and out["timing"]["seconds"] >= 900
 
 
@@ -305,7 +307,7 @@ def test_r18_out_of_time_after_one_components_setup_the_next_doesnt_run(mono, ca
     check = _out_of_time(out)
     assert re.fullmatch(re.escape(f"[its] the gate's run reached its limit of 900 s {LIMIT}: api:setup, test, lint, "
                                   "web:test, api:test didn't run. Where the time went: web:setup 1000 s, setup ")
-                        + r"\d s", check["output"])
+                        + r"\d+ s", check["output"])
     assert mono.ran() == ["setup", "web:setup"]
 
 

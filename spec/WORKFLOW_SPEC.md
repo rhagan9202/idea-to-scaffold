@@ -232,8 +232,10 @@ the file's own line endings.
   `lint_config_changed` (with `file`: the branch changed ESLint's or
   TypeScript's settings, or the lint or type-check script),
   `services_changed` (with `files`: the branch changed the compose file
-  `gate.services` names, or a file in a folder that compose file builds an
-  image from; it always enforces),
+  `gate.services` names, or a file in a folder that a service the gate
+  starts builds its image from, or a service that one depends on, links to
+  or extends; a folder only another service in the file builds from is not
+  part of it; it always enforces),
   `acceptance_changed` or `tests_pass_on_parent` (phase 7), `test_removed`
   (phase 9, with `tests`), `test_without_assertion` (phase 15, with `tests`),
   `runner_tampering` (phase 16, with `file` and `lines`: what the file does

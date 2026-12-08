@@ -217,18 +217,54 @@ def check_variables(ports: Sequence[Port]) -> dict[str, str]:
     return out
 
 
-def build_folders(text: str | None) -> list[str]:
+def _uses(service: object) -> list[str]:
+    """The services one service can't be started without: those it depends on or links to, in the list and the
+    mapping form, and the one in the same file it extends (its `build` may be that one's)."""
+    if not isinstance(service, dict):
+        return []
+    named: list[object] = []
+    for key in ("depends_on", "links"):
+        written = service.get(key)
+        if isinstance(written, dict):
+            named += list(written)
+        elif isinstance(written, list):
+            named += [entry.partition(":")[0] if isinstance(entry, str) else entry for entry in written]
+    extended = service.get("extends")
+    if isinstance(extended, dict):
+        extended = None if "file" in extended else extended.get("service")
+    return [name for name in [*named, extended] if isinstance(name, str)]
+
+
+def needed(described: Mapping[str, object], start: Sequence[str]) -> set[str]:
+    """The services `docker compose up <start>` makes containers from: the ones named, and every service one of
+    them uses (`_uses`), and so on from those. A name the file doesn't describe is left out."""
+    found: set[str] = set()
+    waiting = list(start)
+    while waiting:
+        name = waiting.pop()
+        if name in described and name not in found:
+            found.add(name)
+            waiting += _uses(described[name])
+    return found
+
+
+def build_folders(text: str | None, start: Sequence[str] | None = None) -> list[str]:
     """The folders a compose file builds images from (`build: ./containers/browser`, or `build: {context: ...}`),
-    from the compose file's own folder, sorted. A context that isn't a folder inside the repository (a URL, an
-    absolute path, one that climbs out) is left out, and so is everything in a file that isn't a compose file."""
+    from the compose file's own folder, sorted. With `start`, only the folders of the services that starting those
+    makes containers from (`needed`): another service in the file, the app's own say, builds from folders the gate
+    never uses. A context that isn't a folder inside the repository (a URL, an absolute path, one that climbs out)
+    is left out, and so is everything in a file that isn't a compose file."""
     try:
         data = yaml.safe_load(text or "")
     except yaml.YAMLError:
         return []
     described = data.get("services") if isinstance(data, dict) else None
+    if not isinstance(described, dict):
+        return []
+    used = set(described) if start is None else needed(described, start)
     found: set[str] = set()
-    for service in described.values() if isinstance(described, dict) else ():
-        build = service.get("build") if isinstance(service, dict) else None
+    for name, service in described.items():
+        build = service.get("build") if name in used and isinstance(service, dict) else None
         context = build.get("context", ".") if isinstance(build, dict) else build
         if not isinstance(context, str) or "://" in context or context.startswith(("/", "~")) or "\\" in context:
             continue
@@ -240,11 +276,12 @@ def build_folders(text: str | None) -> list[str]:
 
 def protects(services: Services, compose_text: str | None, path: str) -> bool:
     """Is `path` (from the repository root) part of what the gate's containers are made from: the compose file, or
-    a file in a folder it builds an image from? `compose_text` is the integration branch's copy of the file."""
+    a file in a folder that a service the gate starts builds its image from? `compose_text` is the integration
+    branch's copy of the file."""
     if path == services.compose:
         return True
     base = posixpath.dirname(services.compose)
-    for folder in build_folders(compose_text):
+    for folder in build_folders(compose_text, services.start):
         root = posixpath.normpath(posixpath.join(base, folder))
         if root == "." or path == root or path.startswith(root + "/"):
             return True
