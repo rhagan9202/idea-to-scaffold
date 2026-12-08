@@ -11,6 +11,9 @@ for `stack.language: typescript` with `stack.framework: react`.
   images and Playwright's version are in `containers.py`; the unit tests hold the lockfile to that version.
   The root gets `e2e/` too, the end-to-end tests' runner: Playwright at the same version, a lockfile and a config
   that takes its tests from the folder the gate names (`ITS_HELD_OUT`).
+  A test there can import any package `e2e/package.json` installs (`@axe-core/playwright`, say): the gate has
+  node look in `e2e/node_modules` for what it doesn't find from the tests' own folder. Write the tests as `.ts`
+  or `.js` files with plain `import` lines.
 - `${var}` placeholders are filled from `package.yaml`: `name`, `slug`, `summary`, `module` (slug with `_`),
   `runtime`, `runtime_nodot`, `cmd_setup`, `cmd_test`, `cmd_lint`, `cmd_run`.
 - A path segment named `__module__` is renamed to the module name, and a trailing `.tmpl` is dropped

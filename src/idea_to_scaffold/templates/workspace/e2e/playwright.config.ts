@@ -3,6 +3,8 @@
 // The tests are the held-out tests: the lead keeps them outside this repository (`its heldout add`), and `its land`
 // and `its gate` copy them to a folder outside the checked tree and name it in ITS_HELD_OUT. Run by hand, the
 // tests are the ones in ./tests, which this repository doesn't commit.
+// A test can import any package this folder's package.json installs: from the gate's folder too, where the gate
+// has node look in this folder's node_modules for what it doesn't find from there.
 //
 // Where the gate started the browser's container, BROWSER_HOST and BROWSER_PORT name it and the tests drive that
 // browser. Playwright here is pinned to the version of that image (containers/browser): another release is refused.

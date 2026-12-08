@@ -172,6 +172,21 @@ class Vitest(Runner):
 
 
 PLAYWRIGHT_PRELOAD = """// Written by its for one check: makes Playwright write a JUnit report beside its usual output.
+import { Module } from "node:module";
+import { delimiter, join } from "node:path";
+
+// The held-out tests run from a folder outside the tree (ITS_HELD_OUT), where node finds none of the runner's
+// packages. A package a test imports that isn't found from there is looked for in the node_modules of the folder
+// the runner was started in, as it would be for a test in that folder. Playwright's workers load this file too.
+if (process.env.ITS_HELD_OUT) {
+  const here = join(process.cwd(), "node_modules");
+  const paths = (process.env.NODE_PATH || "").split(delimiter).filter(Boolean);
+  if (!paths.includes(here)) {
+    process.env.NODE_PATH = [...paths, here].join(delimiter);
+    Module._initPaths();
+  }
+}
+
 const main = (process.argv[1] || "").replace(/\\\\/g, "/");
 if (/\\/(?:@playwright\\/test|playwright)\\/cli\\.js$/.test(main) && process.argv[2] === "test") {
   process.argv.push("--reporter=list,junit");
