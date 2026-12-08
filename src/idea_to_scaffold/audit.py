@@ -734,9 +734,11 @@ def _first_js(text: str) -> tuple[int, int, int, str, tuple[str, ...]] | None:
     preferring one that compares two values."""
     first = None
     current = None
+    in_table = False
     for n, raw in enumerate(text.splitlines(), 1):
         line = tamper.strip_comment(raw, "x.js")
-        if tamper.LINE_TEST_RE.search(line):
+        start, in_table = tamper.starts_test(line, in_table)
+        if start:
             current = n
             continue
         if current is None:

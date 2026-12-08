@@ -596,7 +596,11 @@ or Codex in each; it never launches an agent itself.
     skip; @skip`, `pytest.param(..., marks=pytest.mark.skip)` and an empty
     `@pytest.mark.parametrize("x", [])` count as skips. Other languages are
     read line by line with comments stripped, a test running from the line
-    that starts it (`it("adds", ...)`, `test('x', ...)`) to the next; skips
+    that starts it (`it("adds", ...)`, `test('x', ...)`) to the next. A
+    table test (`it.each(rows)("adds %i", ...)`, `test.for`, the
+    tagged-template form) starts on the line that holds its title, so its
+    table belongs to no test; one whose title isn't a string written there
+    starts no test. Skips
     there include `it.skip`, `xit`, `t.skip()`, `test(name, {skip: ...})`,
     `{todo: ...}`, `.skipIf` and `.runIf`, and `.only`, `fit` and
     `fdescribe`, which stop the other tests running. Test files match

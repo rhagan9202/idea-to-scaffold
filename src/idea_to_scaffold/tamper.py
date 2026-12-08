@@ -57,6 +57,29 @@ LINE_TEST_RE = re.compile(
     r"\b(?:it|test|specify)(?:\.(?:only|concurrent|skip|todo))?\s*\(\s*(['\"`])(?P<title>.+?)\1"
     r"|^\s*(?:async\s+)?def\s+(?P<name>test\w*)\s*\("
 )
+# A table test (`it.each(rows)("title", fn)`, `test.for(rows)(...)`, or the tagged-template form): the call that
+# opens the table, and the call after the table, which holds the title. The table is often several lines long.
+EACH_OPEN_RE = re.compile(r"\b(?:it|test|specify)(?:\.\w+)*\.(?:each|for)\s*[(`]")
+EACH_CLOSE_RE = re.compile(r"[\])`]\s*\(\s*(?:(['\"`])(?P<title>.+?)\1)?")
+
+
+def starts_test(line: str, in_table: bool) -> tuple[re.Match[str] | None, bool]:
+    """Where a line starts a test (the match holds its `title`, or its `name` in Python), and whether a table
+    test's table is still open after it: pass that back in with the next line. A table test starts on the line
+    that holds its title, so its table belongs to no test, and its body to itself. One whose title isn't written
+    out there (`it.each(rows)(title, fn)`) starts no test, as its name can't be read."""
+    plain = LINE_TEST_RE.search(line)
+    if plain:
+        return plain, False
+    opened = EACH_OPEN_RE.search(line)
+    if not opened and not in_table:
+        return None, False
+    closed = EACH_CLOSE_RE.search(line, opened.end() if opened else 0)
+    if not closed:
+        return None, True
+    return (closed if closed["title"] else None), False
+
+
 LINE_ASSERT_RE = re.compile(
     r"\bassert\w*\b|\bexpect\(|\.should\b|\bt\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow)\(|\brequire\.\w+\("
     r"|\bassert_\w+!?\(|\b(EXPECT|ASSERT)_\w+\("
@@ -617,13 +640,14 @@ def line_facts(text: str, path: str) -> Facts:
     waiting: str | None = None  # the test whose first statement is still to come
     asserted: set[str] = set()
     js = not path.endswith(".py")
+    in_table = False
     for number, raw in enumerate(text.splitlines(), 1):
         line = strip_comment(raw, path)
         if not line.strip():
             continue
-        start = LINE_TEST_RE.search(line)
+        start, in_table = starts_test(line, in_table)
         if start:
-            current = start.group("title") or start.group("name")
+            current = start["title"] or start.groupdict().get("name")
             facts.tests.add(current)
             facts.per_test.setdefault(current, 0)
             facts.expects.setdefault(current, {})
