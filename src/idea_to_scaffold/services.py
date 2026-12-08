@@ -228,7 +228,7 @@ def _uses(service: object) -> list[str]:
         if isinstance(written, dict):
             named += list(written)
         elif isinstance(written, list):
-            named += [entry.split(":", 1)[0] if isinstance(entry, str) else entry for entry in written]
+            named += [entry.partition(":")[0] if isinstance(entry, str) else entry for entry in written]
     extended = service.get("extends")
     if isinstance(extended, dict):
         extended = None if "file" in extended else extended.get("service")
