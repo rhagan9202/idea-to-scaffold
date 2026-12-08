@@ -8,6 +8,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 
 ### Gate
 
+- A sandboxed check that fails with output that reads like a call to the network that found none now says why:
+  its result has `no_network: true` and a last line that names the sandbox and `gate.sandbox_network`. Before, a
+  Verify that built a container image passed `its done` and failed `its gate` with only Docker's own error to go
+  on ([#65](https://github.com/rhagan9202/idea-to-scaffold/issues/65)). The planning prompt now tells a plan that
+  Verify runs with no network.
+
 - `services_changed` now protects only what the gate's containers are made from: the compose file, and the build
   folders of the services `gate.services.start` names and of the services those depend on, link to or extend.
   Before, every folder any service in the file built from was protected, so a compose file that also described the

@@ -97,6 +97,9 @@ def test_a_check_past_its_time_limit_is_killed_with_its_children(tmp_path: Path)
     assert "more than 3 s" in result["output"]
     beat = tmp_path / "beat"
     assert beat.exists(), "the grandchild never started"
+    # Windows ends a killed process a moment after taskkill returns, so a last write can land just after the check
+    # does: measure once that moment has passed. A process still running writes twenty times in the second after.
+    time.sleep(1)
     size = beat.stat().st_size
     time.sleep(1)
     assert beat.stat().st_size == size, "a process the check started is still running"

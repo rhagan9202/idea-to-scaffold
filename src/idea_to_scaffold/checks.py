@@ -85,6 +85,25 @@ ALLOWED_ENV = frozenset(name.upper() for name in (
 # Families of variables a check gets, except a name that looks like it holds a secret.
 ALLOWED_PREFIXES = ("LC_", "UV_")
 SECRET_RE = re.compile(r"TOKEN|SECRET|PASSW(?:OR)?D|CREDENTIAL|API_?KEY|ACCESS_KEY|PRIVATE_KEY|AUTH", re.I)
+# What a program prints when a name can't be looked up or no route leaves the machine: how a check that needs the
+# network fails in the sandbox, whose network namespace has only loopback.
+NO_NETWORK_RE = re.compile(
+    r"temporary failure in name resolution|name or service not known|could not resolve host(?:name)?"
+    r"|failed to lookup address|no such host|\blookup \S+ on \S+:\d+|\bgetaddrinfo\b|\bEAI_AGAIN\b|\bENOTFOUND\b"
+    r"|\bENETUNREACH\b|network is unreachable|nodename nor servname provided", re.I)
+
+
+def no_network_note(name: str, output: str) -> str | None:
+    """What to add to a sandboxed check that failed, when its output reads like a call to the network that found
+    none: the sandbox has no network, which the check's own output never says."""
+    if not NO_NETWORK_RE.search(output):
+        return None
+    return (f"[its] {name} ran in the gate's sandbox, which has no network (only the gate's own containers answer "
+            "there), and its output reads like a call to the network that failed. A check that needs the network "
+            "can't pass its gate or its land; its done --clean runs it the same way. gate.sandbox_network: true in "
+            "package.yaml, set on the integration branch, gives every check the network")
+
+
 RESULT_KINDS = ("no_test_report", "failures_hidden", "no_tests_ran", "tests_skipped")
 RUNNER_NAMES = {r.name: r for r in RUNNERS}
 
@@ -339,6 +358,11 @@ def run_check(check: Check, cwd: Path, settings: Settings | None = None, *, igno
                 f"[its] {check.name} ran for more than {settings.timeout:g} s; its process tree was killed "
                 "(gate.timeout in package.yaml sets the limit)")
             return result
+        offline = wrap is not None and sandbox is not None and not (sandbox.network if network is None else network)
+        note = no_network_note(check.name, output) if offline and code else None
+        if note:
+            result["no_network"] = True
+            result["output"] = f"{output}\n{note}" if output else note
         if runner is not None:
             result["results"] = read_report(runner.report_path(check.command, where_run, report), runner, where_run)
         return result
