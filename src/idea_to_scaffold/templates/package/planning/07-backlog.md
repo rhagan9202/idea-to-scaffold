@@ -24,7 +24,8 @@ item whose dependencies are `done` is next.
   schedules it.
 - `Verify` is how `its done` checks the item: the whole value is one command in backticks that runs the
   item's tests (`` `node --test tests/store.test.js` ``, `` `uv run pytest tests/test_store.py` ``), or
-  `manual: ...`. Without one, `its done` runs only the project's test and lint.
+  `manual: ...`. Without one, `its done` runs only the project's test and lint. The gate runs it again with no
+  network: it must not download anything or build a container image.
 - `Touches` is the item's scope: the paths or globs it may change, tests and fixtures included. `its done`,
   `its land` and the PR gate refuse a branch that changes anything else, and items whose Touches overlap
   don't run at the same time. Every open item needs one; a new scaffold enforces it

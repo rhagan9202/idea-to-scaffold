@@ -865,7 +865,10 @@ or Codex in each; it never launches an agent itself.
     `gate.sandbox_network: true`, though setup keeps the network to install
     dependencies, and the ports of the containers the gate started
     (`gate.services`) answer on loopback there too (`relay.py`), and only
-    those; an empty, unreadable folder mounted over every state
+    those. A check that fails there with output that reads like a call to
+    the network that found none (a name that couldn't be looked up, no
+    route) gets `no_network: true` and a last line of output that says the
+    sandbox has no network, since the check's own tool never does; an empty, unreadable folder mounted over every state
     folder (the held-out store), the lead's repository, its git folder and
     the throwaway worktree, and, for every check but the held-out one, over
     the folder the held-out tests were copied to; and the command run as an

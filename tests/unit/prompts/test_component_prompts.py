@@ -63,3 +63,10 @@ def test_r15_the_backlog_template_states_the_components_rule(profile):
     text = (TEMPLATES / profile / "planning/07-backlog.md").read_text(encoding="utf-8")
     assert "- `Components` is only for a package that declares `components` in `package.yaml`" in text
     assert "Every open item needs it then" in text
+
+
+def test_issue_65_the_plan_is_told_that_verify_runs_with_no_network():
+    said = "the gate runs it again with no network, so it must not download anything or build a container image."
+    assert said in _stage("06-project-plan.md")
+    template = (ROOT / "src/idea_to_scaffold/templates/package/planning/07-backlog.md").read_text(encoding="utf-8")
+    assert "The gate runs it again with no\n  network: it must not download anything or build a container image." in template

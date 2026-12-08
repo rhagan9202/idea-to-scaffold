@@ -112,7 +112,11 @@ its gate origin/claude/T-2.1-fix --show-held-out
 The sandbox runs on Linux only. It needs util-linux's `unshare` and `setpriv`, and a kernel that allows
 unprivileged user namespaces. Each check in `its land`, `its gate` and `its done --clean` then runs:
 
-- with no network (`gate.sandbox_network: true` allows it; setup always has the network);
+- with no network (`gate.sandbox_network: true` allows it; setup always has the network). A check that needs the
+  network, such as one that builds a container image or installs a package, fails here whatever it does elsewhere.
+  When its output reads like a failed network call, the result says that the sandbox has no network
+  (`no_network`). Plain `its done` runs checks where the agent works, with the network, so run
+  `its done --clean` to see what the gate will see;
 - in a process space of its own, so it can't see other processes and nothing it starts outlives it;
 - with the state folder, the held-out store and the lead's checkout hidden. Only the held-out check sees the
   held-out tests.
