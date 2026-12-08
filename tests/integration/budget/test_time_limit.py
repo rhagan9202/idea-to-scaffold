@@ -666,7 +666,8 @@ def test_r18_the_text_output_of_a_run_out_of_time_says_what_didnt_run(run, capsy
     assert "  time_limit failed\n" in printed and "  failed: time_limit: \n" in printed
     assert (f"[its] the gate's run reached its limit of 900 s {LIMIT}: test, lint didn't run. Where the time went: "
             "setup 1000 s\n") in printed
-    assert re.search(r"\n  time: 100\d(\.\d)? s of the 900 s it may take \(gate\.time_limit\): setup 100\d", printed)
+    # the real seconds the run took are in these numbers too: a slow runner (Windows in CI) adds twenty or more
+    assert re.search(r"\n  time: 10\d\d(\.\d)? s of the 900 s it may take \(gate\.time_limit\): setup 10\d\d", printed)
 
 
 def test_r18_without_a_limit_the_line_has_the_time_alone(run, capsys):
