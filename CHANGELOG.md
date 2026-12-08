@@ -8,6 +8,11 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 
 ### Gate
 
+- A table test in JavaScript or TypeScript (`it.each(rows)("title", fn)`, `test.for`, the tagged-template form)
+  is now a test of its own. Before, only `it("title"` started a test, so a table test's assertions were counted
+  under the test above it, and a branch that put new tests between the two was refused for `assertions_removed`
+  in a test it hadn't touched ([#66](https://github.com/rhagan9202/idea-to-scaffold/issues/66)).
+
 - A sandboxed check that fails with output that reads like a call to the network that found none now says why:
   its result has `no_network: true` and a last line that names the sandbox and `gate.sandbox_network`. Before, a
   Verify that built a container image passed `its done` and failed `its gate` with only Docker's own error to go
