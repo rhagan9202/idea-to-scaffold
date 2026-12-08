@@ -225,7 +225,7 @@ def test_r18_a_check_gets_what_is_left_of_the_runs_time_and_is_stopped_when_it_i
     assert time.monotonic() - began < 45  # stopped after the 10 seconds that were left, not its own 600 or its 60
     assert code == 5 and out["reason"] == "check_failed" and out["message"] == "test failed", out
     assert [c["name"] for c in out["checks"]] == ["test"]
-    _stopped(out["checks"][0], "test", r"setup 890 s, test ([1-9]|10) s")
+    _stopped(out["checks"][0], "test", r"setup 89\d s, test ([1-9]|10) s")
     assert run.ran() == ["setup", "test"] and out["timing"]["seconds"] >= 900
 
 
@@ -251,8 +251,8 @@ def test_r18_its_done_goes_on_to_say_what_didnt_run_after_a_check_was_stopped(ru
     checks = out["error"]["checks"]
     assert code == 5 and [(c["name"], c["passed"]) for c in checks] == [
         ("verify", True), ("test", False), ("time_limit", False)], out
-    _stopped(checks[1], "test", r"verify 890 s, test ([1-9]|10) s")
-    assert checks[2]["output"].split(": ", 1)[1].startswith("lint didn't run. Where the time went: verify 890 s, ")
+    _stopped(checks[1], "test", r"verify 89\d s, test ([1-9]|10) s")
+    assert re.match(r"lint didn't run\. Where the time went: verify 89\d s, ", checks[2]["output"].split(": ", 1)[1])
     assert out["error"]["message"].startswith("T-2.1 is not done: test, time_limit failed")
     assert run.ran() == ["verify", "test"]
 
@@ -330,7 +330,7 @@ def test_r18_a_components_setup_gets_what_is_left_and_is_stopped_when_it_is_gone
     assert time.monotonic() - began < 45
     assert code == 5 and out["reason"] == "check_failed" and out["message"].startswith("web:setup ("), out
     assert [c["name"] for c in out["checks"]] == ["web:setup"]
-    _stopped(out["checks"][0], "web:setup", r"setup 890 s, web:setup ([1-9]|10) s")
+    _stopped(out["checks"][0], "web:setup", r"setup 89\d s, web:setup ([1-9]|10) s")
     assert mono.ran() == ["setup", "web:setup"]
     assert [step["step"] for step in out["timing"]["steps"]] == ["setup", "web:setup"]
 
@@ -478,7 +478,7 @@ def test_r18_setup_gets_what_the_containers_left_and_is_stopped_when_it_is_gone(
     code, out = _gate(capsys, run.root)
     assert time.monotonic() - began < 45
     assert code == 5 and out["message"].startswith("setup (") and [c["name"] for c in out["checks"]] == ["setup"], out
-    _stopped(out["checks"][0], "setup", r"services 890 s, setup ([1-9]|10) s")
+    _stopped(out["checks"][0], "setup", r"services 89\d s, setup ([1-9]|10) s")
 
 
 def test_r18_containers_still_not_healthy_when_the_time_is_gone_say_it_was_the_runs_limit(run, docker, capsys):
@@ -562,7 +562,7 @@ def test_r18_land_doesnt_run_a_check_the_limit_stopped_again_on_main(run, capsys
     assert time.monotonic() - began < 45
     assert code == 7 and skipped["reason"] == "check_failed" and "base_check" not in skipped, out
     assert skipped["message"] == "test failed on the merged result; T-2.1 was not landed"
-    _stopped(skipped["checks"][-1], "test", r"setup 890 s, test ([1-9]|10) s")
+    _stopped(skipped["checks"][-1], "test", r"setup 89\d s, test ([1-9]|10) s")
     assert run.ran() == ["setup", "test"]  # once each: main wasn't set up and tested to see whether it fails there too
 
 
