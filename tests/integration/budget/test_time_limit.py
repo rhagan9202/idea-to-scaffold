@@ -153,7 +153,7 @@ def test_r18_out_of_time_after_a_check_the_checks_still_to_run_dont(run, capsys)
     check = _out_of_time(out)
     assert code == 5 and [(c["name"], c["passed"]) for c in out["checks"]] == [("test", True), ("time_limit", False)]
     assert re.fullmatch(re.escape(f"[its] the gate's run reached its limit of 900 s {LIMIT}: lint didn't run. "
-                                  "Where the time went: test 1000 s, setup ") + r"\d s", check["output"])
+                                  "Where the time went: test 1000 s, setup ") + r"\d+ s", check["output"])
     assert run.ran() == ["setup", "test"]
     assert "time_limit" not in out["checks"][0]  # the check that passed isn't the one that was stopped
 
@@ -305,7 +305,7 @@ def test_r18_out_of_time_after_one_components_setup_the_next_doesnt_run(mono, ca
     check = _out_of_time(out)
     assert re.fullmatch(re.escape(f"[its] the gate's run reached its limit of 900 s {LIMIT}: api:setup, test, lint, "
                                   "web:test, api:test didn't run. Where the time went: web:setup 1000 s, setup ")
-                        + r"\d s", check["output"])
+                        + r"\d+ s", check["output"])
     assert mono.ran() == ["setup", "web:setup"]
 
 
