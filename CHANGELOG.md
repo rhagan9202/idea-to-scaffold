@@ -8,6 +8,12 @@ keeps the rules it was scaffolded with until its `package.yaml` changes them ([m
 
 ### Gate
 
+- A held-out Playwright test can now import the other packages installed beside the runner
+  (`import { AxeBuilder } from "@axe-core/playwright"`). The tests run from a folder outside the tree, where node
+  found only Playwright itself, so each spec had to load such a package through `createRequire`. The file the gate
+  preloads into a Playwright check now has node look last in the `node_modules` of the folder the runner was
+  started in ([#67](https://github.com/rhagan9202/idea-to-scaffold/issues/67)). No project file has to change.
+
 - A table test in JavaScript or TypeScript (`it.each(rows)("title", fn)`, `test.for`, the tagged-template form)
   is now a test of its own. Before, only `it("title"` started a test, so a table test's assertions were counted
   under the test above it, and a branch that put new tests between the two was refused for `assertions_removed`
